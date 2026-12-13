@@ -7,11 +7,20 @@ pub struct BoxMem(Box<[u8]>);
 
 impl BoxMem {
     pub fn new(size: usize) -> Self {
-        let mut buf = Vec::<u8>::with_capacity(size);
-        unsafe {
-            buf.set_len(size);
-        }
-        Self(buf.into_boxed_slice())
+        Self::try_new(size).unwrap_or_else(|error| {
+            panic!("failed to allocate {size} bytes of guest memory: {error}")
+        })
+    }
+
+    /// Allocate zero-filled guest memory without aborting on allocation failure.
+    ///
+    /// Guest code may read every mapped byte, so exposing uninitialized host
+    /// memory here would be undefined behavior as well as an information leak.
+    pub fn try_new(size: usize) -> Result<Self, std::collections::TryReserveError> {
+        let mut buf = Vec::<u8>::new();
+        buf.try_reserve_exact(size)?;
+        buf.resize(size, 0);
+        Ok(Self(buf.into_boxed_slice()))
     }
 
     // TODO: we can support growing under wasm by using a custom allocator that
@@ -28,5 +37,17 @@ impl BoxMem {
 
     pub fn as_ptr(&self) -> *const u8 {
         self.0.as_ptr()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guest_memory_starts_zeroed() {
+        let memory = BoxMem::try_new(4096).unwrap();
+
+        assert!(memory.mem().slice(..).iter().all(|byte| *byte == 0));
     }
 }

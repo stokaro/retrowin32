@@ -7,6 +7,10 @@ pub mod shims;
 mod machine_emu;
 
 #[cfg(feature = "x86-emu")]
+pub use machine_emu::{
+    MAX_GUEST_MEMORY_BYTES, MIN_GUEST_MEMORY_BYTES, MachineCreateError, MachineLimits,
+};
+#[cfg(feature = "x86-emu")]
 pub use x86;
 
 #[cfg(all(feature = "x86-64", not(target_os = "linux")))]

@@ -10,6 +10,78 @@ use std::collections::HashMap;
 use win32_system::{dll::Handler, host, memory::Memory};
 use win32_winapi::calling_convention::ABIReturn;
 
+const PAGE_SIZE: usize = 4096;
+pub const MIN_GUEST_MEMORY_BYTES: usize = 2 << 20;
+pub const MAX_GUEST_MEMORY_BYTES: usize = 1 << 30;
+
+/// Resource limits enforced by the x86 machine itself.
+///
+/// Frontends may impose smaller operation-specific limits. Keeping these
+/// limits in the machine prevents a caller from accidentally running an
+/// unbounded guest after it has selected the headless interpreter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MachineLimits {
+    pub memory_bytes: usize,
+    pub instructions: Option<usize>,
+    pub host_calls: Option<usize>,
+}
+
+impl Default for MachineLimits {
+    fn default() -> Self {
+        Self {
+            memory_bytes: 256 << 20,
+            instructions: None,
+            host_calls: None,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum MachineCreateError {
+    MemorySize { bytes: usize, reason: &'static str },
+    Allocation(std::collections::TryReserveError),
+}
+
+impl std::fmt::Display for MachineCreateError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MemorySize { bytes, reason } => {
+                write!(formatter, "invalid guest memory size {bytes}: {reason}")
+            }
+            Self::Allocation(error) => write!(formatter, "cannot allocate guest memory: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for MachineCreateError {}
+
+impl From<std::collections::TryReserveError> for MachineCreateError {
+    fn from(error: std::collections::TryReserveError) -> Self {
+        Self::Allocation(error)
+    }
+}
+
+impl MachineLimits {
+    fn validate(self) -> Result<Self, MachineCreateError> {
+        let reason = if self.memory_bytes < MIN_GUEST_MEMORY_BYTES {
+            Some("smaller than the minimum process address space")
+        } else if self.memory_bytes > MAX_GUEST_MEMORY_BYTES {
+            Some("larger than the maximum supported process address space")
+        } else if self.memory_bytes % PAGE_SIZE != 0 {
+            Some("not page aligned")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            return Err(MachineCreateError::MemorySize {
+                bytes: self.memory_bytes,
+                reason,
+            });
+        }
+        Ok(self)
+    }
+}
+
 pub struct Emulator {
     pub status: Status,
     pub x86: x86::X86,
@@ -18,30 +90,52 @@ pub struct Emulator {
     /// Places where we've patched out the instruction with an int3.
     /// The map values are the bytes from before the breakpoint.
     breakpoints: HashMap<u32, u8>,
+
+    limits: MachineLimits,
+    host_calls: usize,
 }
 
 pub type Machine = MachineX<Emulator>;
 
 impl MachineX<Emulator> {
     pub fn new(host: Box<dyn host::Host>) -> Self {
-        let memory = Memory::new(MemImpl::new(256 << 20));
+        Self::with_limits(host, MachineLimits::default())
+            .expect("the default machine limits must be valid")
+    }
 
-        Machine {
+    pub fn with_limits(
+        host: Box<dyn host::Host>,
+        limits: MachineLimits,
+    ) -> Result<Self, MachineCreateError> {
+        let limits = limits.validate()?;
+        let memory = Memory::new(MemImpl::try_new(limits.memory_bytes)?);
+
+        Ok(Machine {
             emu: Emulator {
                 status: Default::default(),
                 x86: x86::X86::new(),
                 shims: Default::default(),
                 breakpoints: Default::default(),
+                limits,
+                host_calls: 0,
             },
             memory,
             host,
             state: Default::default(),
             external_dlls: Default::default(),
-        }
+        })
     }
 
     pub fn mem(&self) -> Mem<'_> {
         self.memory.mem()
+    }
+
+    pub fn limits(&self) -> MachineLimits {
+        self.emu.limits
+    }
+
+    pub fn host_call_count(&self) -> usize {
+        self.emu.host_calls
     }
 
     pub fn start_exe(&mut self, cmdline: String, relocate: Option<Option<u32>>) {
@@ -105,6 +199,12 @@ impl MachineX<Emulator> {
     }
 
     pub fn run(&mut self) -> bool {
+        if !self.emu.status.is_running() {
+            return false;
+        }
+        if self.limit_reached() {
+            return false;
+        }
         self.emu.x86.schedule();
         match &self.emu.x86.cpu().state {
             x86::CPUState::Running => self.execute_block(),
@@ -127,7 +227,32 @@ impl MachineX<Emulator> {
             }
             state => unimplemented!("{state:?}"),
         }
+        if self.emu.status.is_running() {
+            self.limit_reached();
+        }
         self.emu.status.is_running()
+    }
+
+    fn limit_reached(&mut self) -> bool {
+        let exceeded = if self
+            .emu
+            .limits
+            .instructions
+            .is_some_and(|limit| self.emu.x86.instr_count >= limit)
+        {
+            Some(format!(
+                "guest instruction limit reached at {}",
+                self.emu.x86.instr_count
+            ))
+        } else {
+            None
+        };
+        if let Some(message) = exceeded {
+            self.emu.status = Status::Error { message };
+            true
+        } else {
+            false
+        }
     }
 
     fn execute_block(&mut self) {
@@ -164,6 +289,18 @@ impl MachineX<Emulator> {
     }
 
     fn syscall(&mut self) {
+        if self
+            .emu
+            .limits
+            .host_calls
+            .is_some_and(|limit| self.emu.host_calls >= limit)
+        {
+            self.emu.status = Status::Error {
+                message: format!("guest host-call limit reached at {}", self.emu.host_calls),
+            };
+            return;
+        }
+        self.emu.host_calls = self.emu.host_calls.saturating_add(1);
         self.emu.x86.cpu_mut().state = x86::CPUState::Running;
 
         // See doc/shims.md for the state of the stack when we get here.
@@ -326,5 +463,171 @@ impl MachineX<Emulator> {
 
     pub fn debug_break(&mut self) {
         self.emu.x86.cpu_mut().state = x86::CPUState::DebugBreak;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use memory::ExtensionsMut;
+
+    struct NoHost;
+
+    impl host::FileSystem for NoHost {
+        fn current_dir(&self) -> Result<host::WindowsPathBuf, host::ERROR> {
+            unreachable!()
+        }
+
+        fn open(
+            &self,
+            _path: &host::WindowsPath,
+            _options: host::FileOptions,
+        ) -> Result<Box<dyn host::File>, host::ERROR> {
+            unreachable!()
+        }
+
+        fn stat(&self, _path: &host::WindowsPath) -> Result<host::Stat, host::ERROR> {
+            unreachable!()
+        }
+
+        fn read_dir(
+            &self,
+            _path: &host::WindowsPath,
+        ) -> Result<Box<dyn host::ReadDir>, host::ERROR> {
+            unreachable!()
+        }
+
+        fn create_dir(&self, _path: &host::WindowsPath) -> Result<(), host::ERROR> {
+            unreachable!()
+        }
+
+        fn remove_file(&self, _path: &host::WindowsPath) -> Result<(), host::ERROR> {
+            unreachable!()
+        }
+
+        fn remove_dir(&self, _path: &host::WindowsPath) -> Result<(), host::ERROR> {
+            unreachable!()
+        }
+    }
+
+    impl host::Host for NoHost {
+        fn exit(&self, _status: u32) {
+            unreachable!()
+        }
+
+        fn ticks(&self) -> u32 {
+            unreachable!()
+        }
+
+        fn system_time(&self) -> chrono::DateTime<chrono::Local> {
+            unreachable!()
+        }
+
+        fn get_message(&self) -> Option<host::Message> {
+            unreachable!()
+        }
+
+        fn block(&self, _wait: Option<u32>) -> bool {
+            unreachable!()
+        }
+
+        fn stdout(&self, _buf: &[u8]) {
+            unreachable!()
+        }
+
+        fn create_window(&self, _hwnd: u32) -> Box<dyn host::Window> {
+            unreachable!()
+        }
+
+        fn create_surface(
+            &self,
+            _hwnd: u32,
+            _opts: &host::SurfaceOptions,
+        ) -> Box<dyn host::Surface> {
+            unreachable!()
+        }
+
+        fn init_audio(
+            &self,
+            _sample_rate: u32,
+            _callback: host::AudioCallback,
+        ) -> Box<dyn host::Audio> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn machine_limits_reject_unbounded_memory_shapes() {
+        for memory_bytes in [
+            MIN_GUEST_MEMORY_BYTES - 1,
+            MIN_GUEST_MEMORY_BYTES + 1,
+            MAX_GUEST_MEMORY_BYTES + 1,
+        ] {
+            let limits = MachineLimits {
+                memory_bytes,
+                ..MachineLimits::default()
+            };
+            assert!(limits.validate().is_err(), "accepted {memory_bytes}");
+        }
+    }
+
+    #[test]
+    fn machine_limits_accept_the_portable_profile() {
+        let limits = MachineLimits {
+            memory_bytes: 64 << 20,
+            instructions: Some(5_000_000),
+            host_calls: Some(4096),
+        };
+
+        assert_eq!(limits.validate().unwrap(), limits);
+    }
+
+    #[test]
+    fn instruction_limit_stops_a_running_guest() {
+        let limits = MachineLimits {
+            memory_bytes: MIN_GUEST_MEMORY_BYTES,
+            instructions: Some(3),
+            host_calls: None,
+        };
+        let mut machine = Machine::with_limits(Box::new(NoHost), limits).unwrap();
+        machine
+            .memory
+            .mem()
+            .sub32_mut(0x1_0000, 2)
+            .copy_from_slice(&[0xEB, 0xFE]);
+        machine.emu.x86.new_cpu().regs.eip = 0x1_0000;
+
+        while machine.run() {}
+
+        assert!(machine.emu.x86.instr_count >= 3);
+        assert_eq!(
+            machine.emu.status,
+            Status::Error {
+                message: format!(
+                    "guest instruction limit reached at {}",
+                    machine.emu.x86.instr_count
+                )
+            }
+        );
+    }
+
+    #[test]
+    fn host_call_limit_stops_before_dispatch() {
+        let limits = MachineLimits {
+            memory_bytes: MIN_GUEST_MEMORY_BYTES,
+            instructions: None,
+            host_calls: Some(0),
+        };
+        let mut machine = Machine::with_limits(Box::new(NoHost), limits).unwrap();
+        machine.emu.x86.new_cpu().state = x86::CPUState::SysCall;
+
+        assert!(!machine.run());
+        assert_eq!(machine.host_call_count(), 0);
+        assert_eq!(
+            machine.emu.status,
+            Status::Error {
+                message: "guest host-call limit reached at 0".into()
+            }
+        );
     }
 }

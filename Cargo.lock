@@ -897,6 +897,7 @@ dependencies = [
  "builtin-version",
  "builtin-wininet",
  "builtin-winmm",
+ "chrono",
  "futures",
  "libc",
  "log",
