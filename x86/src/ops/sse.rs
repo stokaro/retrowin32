@@ -118,6 +118,16 @@ pub fn movups_xmmm128_xmm(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
     }
 }
 
+/// `movdqa xmm,xmm/m128`: copy one aligned 128-bit integer operand.
+pub fn movdqa_xmm_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    movaps_xmm_xmmm128(cpu, mem, instruction);
+}
+
+/// `movdqa xmm/m128,xmm`: store one aligned 128-bit integer operand.
+pub fn movdqa_xmmm128_xmm(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    movaps_xmmm128_xmm(cpu, mem, instruction);
+}
+
 /// `movd xmm,r/m32`: copy a doubleword and clear the upper 96 bits.
 pub fn movd_xmm_rm32(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
     let source = match instruction.op1_kind() {
@@ -359,6 +369,22 @@ mod tests {
         movups_xmmm128_xmm(&mut cpu, mem, &instruction);
 
         assert_eq!(mem.sub32(15, 16), value.to_le_bytes());
+        assert_eq!(cpu.state, crate::x86::CPUState::Running);
+    }
+
+    #[test]
+    fn movdqa_loads_an_aligned_128_bit_memory_operand() {
+        let mut bytes = vec![0; 32];
+        bytes[..8].copy_from_slice(&[0x66, 0x0F, 0x6F, 0x0D, 0x10, 0, 0, 0]);
+        let value = 0xFEDC_BA98_7654_3210_0123_4567_89AB_CDEF_u128;
+        bytes[16..].copy_from_slice(&value.to_le_bytes());
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+
+        movdqa_xmm_xmmm128(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(cpu.regs.get128(Register::XMM1), value);
         assert_eq!(cpu.state, crate::x86::CPUState::Running);
     }
 
