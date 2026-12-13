@@ -286,10 +286,11 @@ pub fn inc_rm8(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
 
 /// neg: Two's Complement Negation
 fn neg<I: Int + OverflowingSub>(x: I, flags: &mut Flags) -> I {
-    let (result, of) = I::zero().overflowing_sub(&x);
+    let (result, _) = I::zero().overflowing_sub(&x);
     flags.set(Flags::ZF, result.is_zero());
     flags.set(Flags::CF, !result.is_zero());
-    flags.set(Flags::OF, of);
+    flags.set(Flags::OF, x == I::one() << (I::bits() - 1));
+    flags.set(Flags::SF, result.high_bit().is_one());
     flags.set(Flags::PF, result.low_byte().count_ones() % 2 == 0);
     result
 }
@@ -329,4 +330,35 @@ pub fn not_rm16(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
 pub fn not_rm8(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
     let x = rm8(cpu, mem, instr);
     x.set(!x.get())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn neg_updates_the_sign_flag_from_the_result() {
+        let mut flags = Flags::SF | Flags::OF | Flags::CF | Flags::ZF;
+
+        assert_eq!(neg(0_u32, &mut flags), 0);
+        assert!(!flags.contains(Flags::SF));
+        assert!(!flags.contains(Flags::CF));
+        assert!(!flags.contains(Flags::OF));
+        assert!(flags.contains(Flags::ZF));
+        assert!(flags.contains(Flags::PF));
+
+        assert_eq!(neg(1_u32, &mut flags), u32::MAX);
+        assert!(flags.contains(Flags::SF));
+        assert!(flags.contains(Flags::CF));
+        assert!(!flags.contains(Flags::OF));
+        assert!(!flags.contains(Flags::ZF));
+        assert!(flags.contains(Flags::PF));
+
+        assert_eq!(neg(0x8000_0000_u32, &mut flags), 0x8000_0000);
+        assert!(flags.contains(Flags::SF));
+        assert!(flags.contains(Flags::CF));
+        assert!(flags.contains(Flags::OF));
+        assert!(!flags.contains(Flags::ZF));
+        assert!(flags.contains(Flags::PF));
+    }
 }
