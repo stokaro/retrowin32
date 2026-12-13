@@ -270,6 +270,14 @@ pub fn movlpd_m64_xmm(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
     mem.put_pod::<u64>(address, cpu.regs.get128(instruction.op1_register()) as u64);
 }
 
+/// `movlhps xmm,xmm`: copy the low 64 source bits into the high destination half.
+pub fn movlhps_xmm_xmm(cpu: &mut CPU, _mem: Mem, instruction: &Instruction) {
+    let destination = instruction.op0_register();
+    let low = cpu.regs.get128(destination) & u128::from(u64::MAX);
+    let high = (cpu.regs.get128(instruction.op1_register()) & u128::from(u64::MAX)) << 64;
+    cpu.regs.set128(destination, high | low);
+}
+
 /// `movsd xmm,xmm/m64`: copy one scalar double into the low 64 bits.
 pub fn movsd_xmm_xmmm64(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
     let destination = instruction.op0_register();
@@ -538,6 +546,25 @@ mod tests {
         movlpd_m64_xmm(&mut cpu, mem, &instruction);
 
         assert_eq!(mem.get_pod::<u64>(16), 0x0123_4567_89AB_CDEF);
+    }
+
+    #[test]
+    fn movlhps_replaces_only_the_high_destination_half() {
+        let bytes = [0x0F, 0x16, 0xC8]; // movlhps xmm1,xmm0
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs
+            .set128(Register::XMM0, 0x1111_2222_3333_4444_0123_4567_89AB_CDEF);
+        cpu.regs
+            .set128(Register::XMM1, 0xFEDC_BA98_7654_3210_5555_6666_7777_8888);
+
+        movlhps_xmm_xmm(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(
+            cpu.regs.get128(Register::XMM1),
+            0x0123_4567_89AB_CDEF_5555_6666_7777_8888
+        );
     }
 
     #[test]
