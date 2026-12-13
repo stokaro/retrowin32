@@ -41,6 +41,11 @@ pub fn xorps_xmm_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
         .set128(destination, cpu.regs.get128(destination) ^ source);
 }
 
+/// `pxor xmm,xmm/m128`: bitwise exclusive OR of two packed integer operands.
+pub fn pxor_xmm_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    xorps_xmm_xmmm128(cpu, mem, instruction);
+}
+
 /// `movaps xmm,xmm/m128`: copy four packed single-precision values.
 ///
 /// Unlike `movups`, a memory operand must be aligned on a 16-byte boundary.
@@ -284,6 +289,20 @@ mod tests {
             cpu.regs.get128(Register::XMM0),
             0x0123_4567_89AB_CDEF_FEDC_BA98_7654_3210
         );
+    }
+
+    #[test]
+    fn pxor_can_zero_an_xmm_register() {
+        let bytes = [0x66, 0x0F, 0xEF, 0xC0]; // pxor xmm0,xmm0
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs
+            .set128(Register::XMM0, 0xFEDC_BA98_7654_3210_0123_4567_89AB_CDEF);
+
+        pxor_xmm_xmmm128(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(cpu.regs.get128(Register::XMM0), 0);
     }
 
     #[test]
