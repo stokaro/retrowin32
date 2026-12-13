@@ -55,6 +55,48 @@ pub fn movlpd_m64_xmm(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
     mem.put_pod::<u64>(address, cpu.regs.get128(instruction.op1_register()) as u64);
 }
 
+/// `movsd xmm,xmm/m64`: copy one scalar double into the low 64 bits.
+pub fn movsd_xmm_xmmm64(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let destination = instruction.op0_register();
+    let (source, high) = match instruction.op1_kind() {
+        OpKind::Register => (
+            cpu.regs.get128(instruction.op1_register()) as u64,
+            cpu.regs.get128(destination) & (u128::from(u64::MAX) << 64),
+        ),
+        OpKind::Memory => {
+            let address = x86_addr(cpu, instruction);
+            if mem.is_oob::<u64>(address) {
+                cpu.err(format!("oob at {address:x}+8"));
+                return;
+            }
+            (mem.get_pod::<u64>(address), 0)
+        }
+        _ => unreachable!(),
+    };
+    cpu.regs.set128(destination, high | u128::from(source));
+}
+
+/// `movsd xmm/m64,xmm`: copy the low 64 bits to a register or memory.
+pub fn movsd_xmmm64_xmm(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let source = cpu.regs.get128(instruction.op1_register()) as u64;
+    match instruction.op0_kind() {
+        OpKind::Register => {
+            let destination = instruction.op0_register();
+            let high = cpu.regs.get128(destination) & (u128::from(u64::MAX) << 64);
+            cpu.regs.set128(destination, high | u128::from(source));
+        }
+        OpKind::Memory => {
+            let address = x86_addr(cpu, instruction);
+            if mem.is_oob::<u64>(address) {
+                cpu.err(format!("oob at {address:x}+8"));
+                return;
+            }
+            mem.put_pod::<u64>(address, source);
+        }
+        _ => unreachable!(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,6 +146,56 @@ mod tests {
         let mem = Mem::from_slice(&bytes);
 
         movlpd_m64_xmm(&mut cpu, mem, &instruction);
+
+        assert_eq!(mem.get_pod::<u64>(16), 0x0123_4567_89AB_CDEF);
+    }
+
+    #[test]
+    fn movsd_memory_load_clears_the_high_half() {
+        let mut bytes = vec![0; 24];
+        bytes[..8].copy_from_slice(&[0xF2, 0x0F, 0x10, 0x05, 0x10, 0, 0, 0]);
+        bytes[16..24].copy_from_slice(&0x0123_4567_89AB_CDEF_u64.to_le_bytes());
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs.set128(Register::XMM0, u128::MAX);
+
+        movsd_xmm_xmmm64(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(cpu.regs.get128(Register::XMM0), 0x0123_4567_89AB_CDEF);
+    }
+
+    #[test]
+    fn movsd_register_move_preserves_the_high_half() {
+        let bytes = [0xF2, 0x0F, 0x10, 0xC1]; // movsd xmm0,xmm1
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs
+            .set128(Register::XMM0, 0xFEDC_BA98_7654_3210_0000_0000_0000_0000);
+        cpu.regs
+            .set128(Register::XMM1, 0x1111_2222_3333_4444_0123_4567_89AB_CDEF);
+
+        movsd_xmm_xmmm64(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(
+            cpu.regs.get128(Register::XMM0),
+            0xFEDC_BA98_7654_3210_0123_4567_89AB_CDEF
+        );
+    }
+
+    #[test]
+    fn movsd_stores_the_low_half_to_memory() {
+        let mut bytes = vec![0; 24];
+        bytes[..8].copy_from_slice(&[0xF2, 0x0F, 0x11, 0x05, 0x10, 0, 0, 0]);
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs
+            .set128(Register::XMM0, 0xFEDC_BA98_7654_3210_0123_4567_89AB_CDEF);
+        let mem = Mem::from_slice(&bytes);
+
+        movsd_xmmm64_xmm(&mut cpu, mem, &instruction);
 
         assert_eq!(mem.get_pod::<u64>(16), 0x0123_4567_89AB_CDEF);
     }
