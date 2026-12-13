@@ -110,9 +110,22 @@ const OP_TAB: [Option<OpImp>; 2553] = {
     tab[iced_x86::Code::Movzx_r32_rm8 as usize] = Some(movzx_r32_rm8);
     tab[iced_x86::Code::Movzx_r16_rm8 as usize] = Some(movzx_r16_rm8);
 
-    tab[iced_x86::Code::Cmovae_r32_rm32 as usize] = Some(cmovae_r32_rm32);
+    tab[iced_x86::Code::Cmovo_r32_rm32 as usize] = Some(cmovo_r32_rm32);
+    tab[iced_x86::Code::Cmovno_r32_rm32 as usize] = Some(cmovno_r32_rm32);
     tab[iced_x86::Code::Cmovb_r32_rm32 as usize] = Some(cmovb_r32_rm32);
+    tab[iced_x86::Code::Cmovae_r32_rm32 as usize] = Some(cmovae_r32_rm32);
+    tab[iced_x86::Code::Cmove_r32_rm32 as usize] = Some(cmove_r32_rm32);
     tab[iced_x86::Code::Cmovne_r32_rm32 as usize] = Some(cmovne_r32_rm32);
+    tab[iced_x86::Code::Cmovbe_r32_rm32 as usize] = Some(cmovbe_r32_rm32);
+    tab[iced_x86::Code::Cmova_r32_rm32 as usize] = Some(cmova_r32_rm32);
+    tab[iced_x86::Code::Cmovs_r32_rm32 as usize] = Some(cmovs_r32_rm32);
+    tab[iced_x86::Code::Cmovns_r32_rm32 as usize] = Some(cmovns_r32_rm32);
+    tab[iced_x86::Code::Cmovp_r32_rm32 as usize] = Some(cmovp_r32_rm32);
+    tab[iced_x86::Code::Cmovnp_r32_rm32 as usize] = Some(cmovnp_r32_rm32);
+    tab[iced_x86::Code::Cmovl_r32_rm32 as usize] = Some(cmovl_r32_rm32);
+    tab[iced_x86::Code::Cmovge_r32_rm32 as usize] = Some(cmovge_r32_rm32);
+    tab[iced_x86::Code::Cmovle_r32_rm32 as usize] = Some(cmovle_r32_rm32);
+    tab[iced_x86::Code::Cmovg_r32_rm32 as usize] = Some(cmovg_r32_rm32);
 
     tab[iced_x86::Code::Xchg_rm32_r32 as usize] = Some(xchg_rm32_r32);
     tab[iced_x86::Code::Xchg_r32_EAX as usize] = Some(xchg_rm32_r32);
@@ -342,8 +355,6 @@ const OP_TAB: [Option<OpImp>; 2553] = {
     tab[iced_x86::Code::Btr_rm32_imm8 as usize] = Some(btr_rm32_imm8);
     tab[iced_x86::Code::Bsf_r32_rm32 as usize] = Some(bsf_r32_rm32);
     tab[iced_x86::Code::Bsr_r32_rm32 as usize] = Some(bsr_r32_rm32);
-
-    tab[iced_x86::Code::Cmove_r32_rm32 as usize] = Some(cmove_r32_rm32);
 
     tab[iced_x86::Code::Seta_rm8 as usize] = Some(seta_rm8);
     tab[iced_x86::Code::Setae_rm8 as usize] = Some(setae_rm8);
