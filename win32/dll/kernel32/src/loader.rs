@@ -309,6 +309,7 @@ fn load_one_module(
     Ok(Module {
         name: module_name,
         image_base: base,
+        image_size: file.opt_header.SizeOfImage,
         exports,
         dynamic_imports: Default::default(),
         resources,
@@ -400,6 +401,9 @@ pub struct Module {
 
     /// Address where the module was loaded.
     pub image_base: u32,
+
+    /// Mapped size of the PE image.
+    pub image_size: u32,
 
     pub resources: Option<pe::IMAGE_DATA_DIRECTORY>,
 
@@ -532,4 +536,15 @@ pub fn find_symbol(sys: &dyn System, dll: &str, name: &str) -> Option<u32> {
     module
         .exports
         .resolve(&pe::ImportSymbol::Name(name.as_bytes()))
+}
+
+pub fn find_module_range(sys: &dyn System, dll: &str) -> Option<std::ops::Range<u32>> {
+    let state = get_state(sys);
+    let resolution = sys.resolve_dll(dll);
+    let dll_name = resolution.name();
+    let module = state
+        .modules
+        .values()
+        .find(|module| module.name == dll_name)?;
+    Some(module.image_base..module.image_base.checked_add(module.image_size)?)
 }

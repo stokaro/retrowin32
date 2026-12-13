@@ -399,6 +399,10 @@ impl MachineX<Emulator> {
         kernel32::loader::find_symbol(self, module, name)
     }
 
+    pub fn module_image_range(&self, module: &str) -> Option<std::ops::Range<u32>> {
+        kernel32::loader::find_module_range(self, module)
+    }
+
     pub fn take_task_result(&mut self) -> Option<Result<u32, String>> {
         let result = self.emu.task_result.take()?;
         self.emu.status = Status::Running;
@@ -1035,6 +1039,15 @@ mod tests {
             machine
                 .export_address("retrowin32_test.dll", "retrowin32_test_callback1")
                 .is_some()
+        );
+        let export = machine
+            .export_address("retrowin32_test.dll", "retrowin32_test_callback1")
+            .unwrap();
+        assert!(
+            machine
+                .module_image_range("retrowin32_test.dll")
+                .unwrap()
+                .contains(&export)
         );
 
         machine.start_guest_call(callback, vec![0x158]).unwrap();
