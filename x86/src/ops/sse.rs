@@ -64,6 +64,16 @@ pub fn pcmpeqb_xmm_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
     cpu.regs.set128(destination, u128::from_le_bytes(result));
 }
 
+/// `pand xmm,xmm/m128`: bitwise AND of two packed integer operands.
+pub fn pand_xmm_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let Some(source) = op1_xmmm128(cpu, mem, instruction) else {
+        return;
+    };
+    let destination = instruction.op0_register();
+    cpu.regs
+        .set128(destination, cpu.regs.get128(destination) & source);
+}
+
 /// `movaps xmm,xmm/m128`: copy four packed single-precision values.
 ///
 /// Unlike `movups`, a memory operand must be aligned on a 16-byte boundary.
@@ -382,6 +392,25 @@ mod tests {
             [
                 255, 0, 255, 0, 255, 0, 255, 0, 255, 255, 255, 0, 255, 0, 255, 0
             ]
+        );
+    }
+
+    #[test]
+    fn pand_masks_an_xmm_register() {
+        let bytes = [0x66, 0x0F, 0xDB, 0xD9]; // pand xmm3,xmm1
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs
+            .set128(Register::XMM3, 0xFFFF_0000_FFFF_0000_FFFF_0000_FFFF_0000);
+        cpu.regs
+            .set128(Register::XMM1, 0xFFFF_FFFF_0000_0000_FFFF_FFFF_0000_0000);
+
+        pand_xmm_xmmm128(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(
+            cpu.regs.get128(Register::XMM3),
+            0xFFFF_0000_0000_0000_FFFF_0000_0000_0000
         );
     }
 
