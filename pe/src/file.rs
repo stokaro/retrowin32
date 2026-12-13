@@ -270,4 +270,16 @@ mod tests {
         buf.write(&0xFFFFFFFFu32.to_le_bytes()).unwrap();
         assert!(File::parse(&buf).is_err()); // no crash
     }
+
+    #[test]
+    fn truncated_headers_are_errors_instead_of_panics() {
+        for bytes in [Vec::new(), vec![b'M'], b"MZ".to_vec()] {
+            assert!(File::parse(&bytes).is_err());
+        }
+
+        let mut bytes = vec![0u8; 0x90];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        assert!(File::parse(&bytes).is_err());
+    }
 }

@@ -371,6 +371,8 @@ pub async fn start_exe(
     let path = WindowsPath::new(&exe_name);
     let buf = read_file(sys.host(), path)?; // TODO: .await
     let file = pe::File::parse(&buf)?;
+    pe::validate_image_for_loading(&file, &buf)
+        .map_err(|error| anyhow::anyhow!("invalid external PE image: {error}"))?;
 
     // We need a current thread to load the exe, because we may need to
     // call DllMain()s on dependent DLLs.  But we only have the stack size
@@ -502,6 +504,8 @@ pub async fn load_dll(sys: &mut dyn System, name: &str) -> anyhow::Result<HMODUL
         DLLResolution::External(filename) => {
             let buf = find_dll(sys, &filename)?;
             let file = pe::File::parse(&buf)?;
+            pe::validate_image_for_loading(&file, &buf)
+                .map_err(|error| anyhow::anyhow!("invalid external PE image: {error}"))?;
             load_module(sys, filename.to_owned(), &buf, &file, Some(None)).await
         }
     }
