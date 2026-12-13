@@ -13,7 +13,7 @@ const OP_TAB: [Option<OpImp>; 2553] = {
     let mut tab: [Option<OpImp>; 2553] = [None; 2553];
 
     use super::{
-        basic::*, bits::*, control::*, cpuid::*, flags::*, fpu::*, math::*, mmx::*, mov::*,
+        basic::*, bits::*, control::*, cpuid::*, flags::*, fpu::*, math::*, mmx::*, mov::*, sse::*,
         stack::*, string::*, test::*,
     };
 
@@ -490,6 +490,7 @@ const OP_TAB: [Option<OpImp>; 2553] = {
 
     tab[iced_x86::Code::Por_mm_mmm64 as usize] = Some(por_mm_mmm64);
     tab[iced_x86::Code::Pxor_mm_mmm64 as usize] = Some(pxor_mm_mmm64);
+    tab[iced_x86::Code::Xorps_xmm_xmmm128 as usize] = Some(xorps_xmm_xmmm128);
     tab[iced_x86::Code::Movq_mm_mmm64 as usize] = Some(movq_mmm64_mmm64);
     tab[iced_x86::Code::Movq_mmm64_mm as usize] = Some(movq_mmm64_mmm64);
     tab[iced_x86::Code::Movd_mm_rm32 as usize] = Some(movd_mm_rm32);

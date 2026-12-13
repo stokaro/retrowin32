@@ -8,6 +8,7 @@ mod helpers;
 mod math;
 mod mmx;
 mod mov;
+mod sse;
 mod stack;
 mod string;
 mod table;
