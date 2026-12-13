@@ -24,6 +24,8 @@ pub struct MachineLimits {
     pub memory_bytes: usize,
     pub instructions: Option<usize>,
     pub host_calls: Option<usize>,
+    /// Bytes touched by x86 string instructions, including every REP iteration.
+    pub bulk_memory_bytes: Option<usize>,
 }
 
 /// A checked view of one cdecl call made by the guest.
@@ -170,6 +172,7 @@ impl Default for MachineLimits {
             memory_bytes: 256 << 20,
             instructions: None,
             host_calls: None,
+            bulk_memory_bytes: None,
         }
     }
 }
@@ -252,11 +255,13 @@ impl MachineX<Emulator> {
     ) -> Result<Self, MachineCreateError> {
         let limits = limits.validate()?;
         let memory = Memory::new(MemImpl::try_new(limits.memory_bytes)?);
+        let mut x86 = x86::X86::new();
+        x86.set_bulk_memory_limit(limits.bulk_memory_bytes);
 
         Ok(Machine {
             emu: Emulator {
                 status: Default::default(),
-                x86: x86::X86::new(),
+                x86,
                 shims: Default::default(),
                 breakpoints: Default::default(),
                 limits,
@@ -284,6 +289,10 @@ impl MachineX<Emulator> {
 
     pub fn host_call_count(&self) -> usize {
         self.emu.host_calls
+    }
+
+    pub fn bulk_memory_work(&self) -> usize {
+        self.emu.x86.bulk_memory_work()
     }
 
     /// Restrict guest Win32 calls to an explicit profile.
@@ -977,6 +986,7 @@ mod tests {
             memory_bytes: 64 << 20,
             instructions: Some(5_000_000),
             host_calls: Some(4096),
+            bulk_memory_bytes: Some(64 << 20),
         };
 
         assert_eq!(limits.validate().unwrap(), limits);
@@ -988,6 +998,7 @@ mod tests {
             memory_bytes: MIN_GUEST_MEMORY_BYTES,
             instructions: Some(3),
             host_calls: None,
+            bulk_memory_bytes: None,
         };
         let mut machine = Machine::with_limits(Box::new(NoHost), limits).unwrap();
         machine
@@ -1012,11 +1023,48 @@ mod tests {
     }
 
     #[test]
+    fn bulk_memory_limit_stops_rep_before_the_next_byte() {
+        let limits = MachineLimits {
+            memory_bytes: MIN_GUEST_MEMORY_BYTES,
+            instructions: Some(100),
+            host_calls: None,
+            bulk_memory_bytes: Some(16),
+        };
+        let mut machine = Machine::with_limits(Box::new(NoHost), limits).unwrap();
+        machine
+            .memory
+            .mem()
+            .sub32_mut(0x1_0000, 2)
+            .copy_from_slice(&[0xF3, 0xAA]);
+        let cpu = machine.emu.x86.new_cpu();
+        cpu.regs.eip = 0x1_0000;
+        cpu.regs.set32(Register::EAX, 0xA5);
+        cpu.regs.set32(Register::ECX, 32);
+        cpu.regs.set32(Register::EDI, 0x2_0000);
+
+        while machine.run() {}
+
+        assert_eq!(machine.bulk_memory_work(), 16);
+        assert_eq!(machine.emu.x86.cpu().regs.get32(Register::ECX), 16);
+        assert_eq!(machine.memory.mem().slice(0x2_0000..0x2_0010), &[0xA5; 16]);
+        assert_eq!(machine.memory.mem().get_pod::<u8>(0x2_0010), 0);
+        assert_eq!(
+            machine.emu.status,
+            Status::Error {
+                message:
+                    "guest bulk-memory work limit reached: used 16, requested 1, limit 16 bytes"
+                        .into()
+            }
+        );
+    }
+
+    #[test]
     fn host_call_limit_stops_before_dispatch() {
         let limits = MachineLimits {
             memory_bytes: MIN_GUEST_MEMORY_BYTES,
             instructions: None,
             host_calls: Some(0),
+            bulk_memory_bytes: None,
         };
         let mut machine = Machine::with_limits(Box::new(NoHost), limits).unwrap();
         machine.emu.x86.new_cpu().state = x86::CPUState::SysCall;
@@ -1108,6 +1156,7 @@ mod tests {
             memory_bytes: 64 << 20,
             instructions: Some(100),
             host_calls: Some(1),
+            bulk_memory_bytes: None,
         };
         let mut machine = Machine::with_limits(Box::new(NoHost), limits).unwrap();
         machine.prepare_process("probe.exe".into()).unwrap();
@@ -1145,6 +1194,7 @@ mod tests {
                 memory_bytes: 64 << 20,
                 instructions: Some(100),
                 host_calls: Some(1),
+                bulk_memory_bytes: None,
             },
         )
         .unwrap();
@@ -1181,6 +1231,7 @@ mod tests {
                 memory_bytes: 64 << 20,
                 instructions: Some(50_000),
                 host_calls: Some(16),
+                bulk_memory_bytes: None,
             },
         )
         .unwrap();

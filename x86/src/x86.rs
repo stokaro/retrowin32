@@ -9,8 +9,10 @@ use crate::{
 };
 use memory::Mem;
 use std::{
+    cell::Cell,
     future::Future,
     pin::Pin,
+    rc::Rc,
     task::{Context, Poll},
 };
 
@@ -51,11 +53,41 @@ pub struct CPU {
     /// If eip==MAGIC_ADDR, then the next step is to poll a future rather than
     /// executing a basic block.  The future result sets the next eip.
     futures: Vec<BoxFuture<u32>>,
+
+    work: Rc<Cell<WorkBudget>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct WorkBudget {
+    used: usize,
+    limit: Option<usize>,
 }
 
 impl CPU {
     pub fn err(&mut self, msg: String) {
         self.state = CPUState::Error(msg);
+    }
+
+    pub(crate) fn charge_bulk_memory(&mut self, bytes: usize) -> bool {
+        let budget = self.work.get();
+        if budget.limit.is_none() {
+            return true;
+        }
+        let Some(used) = budget.used.checked_add(bytes) else {
+            self.err("guest bulk-memory work counter overflow".into());
+            return false;
+        };
+        if let Some(limit) = budget.limit
+            && used > limit
+        {
+            self.err(format!(
+                "guest bulk-memory work limit reached: used {}, requested {}, limit {} bytes",
+                budget.used, bytes, limit
+            ));
+            return false;
+        }
+        self.work.set(WorkBudget { used, ..budget });
+        true
     }
 
     /// Jump to an address, verifying it's within valid bounds.
@@ -233,6 +265,8 @@ pub struct X86 {
     /// Total number of instructions executed.
     pub instr_count: usize,
 
+    work: Rc<Cell<WorkBudget>>,
+
     pub icache: InstrCache,
 }
 
@@ -242,8 +276,18 @@ impl X86 {
             cpus: Default::default(),
             cur_cpu: 0,
             instr_count: 0,
+            work: Default::default(),
             icache: InstrCache::default(),
         }
+    }
+
+    pub fn set_bulk_memory_limit(&mut self, limit: Option<usize>) {
+        debug_assert!(self.cpus.is_empty());
+        self.work.set(WorkBudget { used: 0, limit });
+    }
+
+    pub fn bulk_memory_work(&self) -> usize {
+        self.work.get().used
     }
 
     pub fn cpu(&self) -> &CPU {
@@ -255,7 +299,11 @@ impl X86 {
     }
 
     pub fn new_cpu(&mut self) -> &mut CPU {
-        self.cpus.push(Box::pin(CPU::default()));
+        let cpu = CPU {
+            work: Rc::clone(&self.work),
+            ..CPU::default()
+        };
+        self.cpus.push(Box::pin(cpu));
         self.cpus.last_mut().unwrap()
     }
 
@@ -331,5 +379,26 @@ impl X86 {
         let block = self.icache.get_block(mem, cpu.regs.eip);
         let count = cpu.execute_block(mem, block);
         self.instr_count = self.instr_count.wrapping_add(count);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bulk_memory_budget_is_shared_by_every_guest_thread() {
+        let mut x86 = X86::new();
+        x86.set_bulk_memory_limit(Some(3));
+        assert!(x86.new_cpu().charge_bulk_memory(2));
+        assert!(!x86.new_cpu().charge_bulk_memory(2));
+
+        assert_eq!(x86.bulk_memory_work(), 2);
+        assert_eq!(
+            x86.cpus[1].state,
+            CPUState::Error(
+                "guest bulk-memory work limit reached: used 2, requested 2, limit 3 bytes".into()
+            )
+        );
     }
 }
