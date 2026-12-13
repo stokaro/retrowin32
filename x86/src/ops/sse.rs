@@ -94,6 +94,24 @@ pub fn por_xmm_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
         .set128(destination, cpu.regs.get128(destination) | source);
 }
 
+/// `shufps xmm,xmm/m128,imm8`: select two source lanes from each operand.
+pub fn shufps_xmm_xmmm128_imm8(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let Some(source) = op1_xmmm128(cpu, mem, instruction) else {
+        return;
+    };
+    let destination = instruction.op0_register();
+    let destination_value = cpu.regs.get128(destination);
+    let control = instruction.immediate8();
+    let operands = [destination_value, destination_value, source, source];
+    let mut result = 0_u128;
+    for (lane, operand) in operands.into_iter().enumerate() {
+        let selection = usize::from((control >> (lane * 2)) & 3);
+        let value = (operand >> (selection * 32)) & u128::from(u32::MAX);
+        result |= value << (lane * 32);
+    }
+    cpu.regs.set128(destination, result);
+}
+
 /// `movaps xmm,xmm/m128`: copy four packed single-precision values.
 ///
 /// Unlike `movups`, a memory operand must be aligned on a 16-byte boundary.
@@ -529,6 +547,25 @@ mod tests {
         assert_eq!(
             cpu.regs.get128(Register::XMM3),
             0xFFFF_FFFF_FFFF_0000_FFFF_FFFF_FFFF_0000
+        );
+    }
+
+    #[test]
+    fn shufps_selects_two_lanes_from_each_operand() {
+        let bytes = [0x0F, 0xC6, 0xE9, 0x28]; // shufps xmm5,xmm1,28h
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs
+            .set128(Register::XMM5, 0xD3D3_D3D3_D2D2_D2D2_D1D1_D1D1_D0D0_D0D0);
+        cpu.regs
+            .set128(Register::XMM1, 0xA3A3_A3A3_A2A2_A2A2_A1A1_A1A1_A0A0_A0A0);
+
+        shufps_xmm_xmmm128_imm8(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(
+            cpu.regs.get128(Register::XMM5),
+            0xA0A0_A0A0_A2A2_A2A2_D2D2_D2D2_D0D0_D0D0
         );
     }
 
