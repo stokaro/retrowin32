@@ -46,6 +46,24 @@ pub fn pxor_xmm_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
     xorps_xmm_xmmm128(cpu, mem, instruction);
 }
 
+/// `pcmpeqb xmm,xmm/m128`: compare sixteen packed bytes for equality.
+pub fn pcmpeqb_xmm_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let Some(source) = op1_xmmm128(cpu, mem, instruction) else {
+        return;
+    };
+    let destination = instruction.op0_register();
+    let destination_bytes = cpu.regs.get128(destination).to_le_bytes();
+    let source_bytes = source.to_le_bytes();
+    let mut result = [0_u8; 16];
+    for (result, (left, right)) in result
+        .iter_mut()
+        .zip(destination_bytes.into_iter().zip(source_bytes))
+    {
+        *result = if left == right { u8::MAX } else { 0 };
+    }
+    cpu.regs.set128(destination, u128::from_le_bytes(result));
+}
+
 /// `movaps xmm,xmm/m128`: copy four packed single-precision values.
 ///
 /// Unlike `movups`, a memory operand must be aligned on a 16-byte boundary.
@@ -340,6 +358,31 @@ mod tests {
         pxor_xmm_xmmm128(&mut cpu, Mem::from_slice(&bytes), &instruction);
 
         assert_eq!(cpu.regs.get128(Register::XMM0), 0);
+    }
+
+    #[test]
+    fn pcmpeqb_compares_each_packed_byte() {
+        let bytes = [0x66, 0x0F, 0x74, 0xD8]; // pcmpeqb xmm3,xmm0
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs.set128(
+            Register::XMM3,
+            u128::from_le_bytes([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]),
+        );
+        cpu.regs.set128(
+            Register::XMM0,
+            u128::from_le_bytes([0, 9, 2, 9, 4, 9, 6, 9, 8, 9, 10, 9, 12, 9, 14, 9]),
+        );
+
+        pcmpeqb_xmm_xmmm128(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(
+            cpu.regs.get128(Register::XMM3).to_le_bytes(),
+            [
+                255, 0, 255, 0, 255, 0, 255, 0, 255, 255, 255, 0, 255, 0, 255, 0
+            ]
+        );
     }
 
     #[test]
