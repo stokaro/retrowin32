@@ -431,6 +431,19 @@ impl MachineX<Emulator> {
         Ok(memory.slice(address..end).to_vec())
     }
 
+    /// Replace bytes in an already allocated guest range.
+    ///
+    /// Portable DLL hosts use this to reuse bounded ABI packets between guest
+    /// calls instead of leaking one guest allocation per invocation.
+    pub fn write_guest_bytes(&self, address: u32, bytes: &[u8]) -> Result<(), GuestMemoryError> {
+        let memory = self.memory.mem();
+        let end = checked_guest_range(memory.len(), address, bytes.len())?;
+        memory
+            .sub32_mut(address, end - address)
+            .copy_from_slice(bytes);
+        Ok(())
+    }
+
     fn start_task(&mut self) -> Result<(), TaskStartError> {
         if !self.emu.process_initialized {
             return Err(TaskStartError::ProcessNotInitialized);
@@ -1028,6 +1041,12 @@ mod tests {
                 Ok(call.argument_u32(0).map_err(|error| error.to_string())? + 1)
             })
             .unwrap();
+
+        let packet = machine.allocate_guest_bytes(&[1, 2, 3, 4]).unwrap();
+        assert_eq!(machine.read_guest_bytes(packet, 4).unwrap(), [1, 2, 3, 4]);
+        machine.write_guest_bytes(packet, &[5, 6, 7, 8]).unwrap();
+        assert_eq!(machine.read_guest_bytes(packet, 4).unwrap(), [5, 6, 7, 8]);
+        assert!(machine.write_guest_bytes(u32::MAX - 1, &[1, 2, 3]).is_err());
 
         machine
             .start_load_dll("retrowin32_test.dll".into())
