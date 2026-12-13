@@ -80,7 +80,7 @@ impl MachineX<Emulator> {
         }
     }
 
-    pub fn mem(&self) -> Mem {
+    pub fn mem(&self) -> Mem<'_> {
         self.memory.mem()
     }
 
@@ -177,8 +177,9 @@ impl MachineX<Emulator> {
         let shim_addr = self.memory.mem().get_pod::<u32>(esp) - 6;
         assert!(shim_addr != 0);
         let shim = match self.emu.shims.get(shim_addr) {
-            Ok(shim) => shim,
-            Err(name) => unimplemented!("shim call to {name}"),
+            Some(Ok(shim)) => shim,
+            Some(Err(name)) => unimplemented!("shim call to {name}"),
+            None => unimplemented!("unknown shim reference at {shim_addr:#010x}"),
         };
 
         let stack_args = esp + 8;

@@ -78,8 +78,9 @@ unsafe extern "C" fn call64() -> u64 {
         let stack32 = CONTEXT32.esp as *const u32;
         let ret_addr = *stack32.offset(2);
         let shim = match machine.emu.shims.get(ret_addr - 6) {
-            Ok(shim) => shim,
-            Err(name) => unimplemented!("{}", name),
+            Some(Ok(shim)) => shim,
+            Some(Err(name)) => unimplemented!("{}", name),
+            None => unimplemented!("unknown shim reference at {:#010x}", ret_addr - 6),
         };
         let stack_args = CONTEXT32.esp + 16; // stack[4]
 

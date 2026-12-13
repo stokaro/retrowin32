@@ -268,7 +268,7 @@ impl X86 {
     }
 
     /// Schedule the next runnable thread to run.
-    pub fn schedule(&mut self) {
+    pub fn schedule(&mut self) -> bool {
         // log::info!(
         //     "cpustate {:?}",
         //     self.cpus
@@ -284,7 +284,7 @@ impl X86 {
             match self.cpus[i].state {
                 CPUState::Running | CPUState::SysCall | CPUState::Error(_) => {
                     self.cur_cpu = i;
-                    return;
+                    return true;
                 }
                 _ => {}
             }
@@ -297,7 +297,7 @@ impl X86 {
                 CPUState::Running | CPUState::Free => {}
                 CPUState::DebugBreak | CPUState::Error(_) | CPUState::SysCall => {
                     self.cur_cpu = i;
-                    return;
+                    return true;
                 }
                 CPUState::Blocked(wait) => match soonest {
                     None => soonest = Some((i, wait)),
@@ -309,11 +309,15 @@ impl X86 {
                 },
             }
         }
-        self.cur_cpu = soonest.unwrap().0;
+        let Some((cpu, _)) = soonest else {
+            return false;
+        };
+        self.cur_cpu = cpu;
 
         // if self.cur_cpu != prev || !self.cpu().state.is_running() {
         //     log::info!("cpu {prev}=>{} {:?}", self.cur_cpu, self.cpu().state);
         // }
+        true
     }
 
     /// Execute one basic block starting at current ip.

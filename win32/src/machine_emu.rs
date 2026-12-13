@@ -6,7 +6,7 @@ use crate::{
 };
 use builtin_kernel32 as kernel32;
 use memory::{Extensions, ExtensionsMut, Mem, MemImpl};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use win32_system::{dll::Handler, host, memory::Memory};
 use win32_winapi::calling_convention::ABIReturn;
 
@@ -233,6 +233,7 @@ pub struct Emulator {
     host_calls: usize,
     process_initialized: bool,
     callbacks: HashMap<u32, Box<dyn GuestCallback>>,
+    allowed_shims: Option<HashSet<String>>,
     task_running: bool,
     task_result: Option<Result<u32, String>>,
 }
@@ -262,6 +263,7 @@ impl MachineX<Emulator> {
                 host_calls: 0,
                 process_initialized: false,
                 callbacks: HashMap::new(),
+                allowed_shims: None,
                 task_running: false,
                 task_result: None,
             },
@@ -282,6 +284,16 @@ impl MachineX<Emulator> {
 
     pub fn host_call_count(&self) -> usize {
         self.emu.host_calls
+    }
+
+    /// Restrict guest Win32 calls to an explicit profile.
+    ///
+    /// The check happens before dispatch, so an imported but unsupported shim
+    /// cannot reach an incomplete handler. Passing an empty iterator denies
+    /// every Win32 service. Guest callbacks installed by the embedding host are
+    /// independent of this profile.
+    pub fn restrict_shims(&mut self, names: impl IntoIterator<Item = impl Into<String>>) {
+        self.emu.allowed_shims = Some(names.into_iter().map(Into::into).collect());
     }
 
     pub fn start_exe(&mut self, cmdline: String, relocate: Option<Option<u32>>) {
@@ -501,7 +513,12 @@ impl MachineX<Emulator> {
         if self.limit_reached() {
             return false;
         }
-        self.emu.x86.schedule();
+        if !self.emu.x86.schedule() {
+            self.emu.status = Status::Error {
+                message: "guest has no runnable CPU".into(),
+            };
+            return false;
+        }
         match &self.emu.x86.cpu().state {
             x86::CPUState::Running => self.execute_block(),
             x86::CPUState::SysCall => self.syscall(),
@@ -521,7 +538,11 @@ impl MachineX<Emulator> {
             x86::CPUState::DebugBreak => {
                 self.emu.status = Status::DebugBreak;
             }
-            state => unimplemented!("{state:?}"),
+            state => {
+                self.emu.status = Status::Error {
+                    message: format!("unsupported CPU state: {state:?}"),
+                };
+            }
         }
         if self.emu.status.is_running() {
             self.limit_reached();
@@ -601,15 +622,32 @@ impl MachineX<Emulator> {
 
         // See doc/shims.md for the state of the stack when we get here.
 
-        let regs = &mut self.emu.x86.cpu_mut().regs;
-
         // stack[0] is the return address within the shim DLL, after the call instruction.
         // The 'call retrowin32_syscall' instruction is ff15+addr, for 6 bytes.
         // Subtract to find the address of the shim function.
-        let esp = regs.get32(x86::Register::ESP);
+        let esp = self.emu.x86.cpu().regs.get32(x86::Register::ESP);
+        let return_address = match self.read_guest_bytes(esp, std::mem::size_of::<u32>()) {
+            Ok(bytes) => u32::from_le_bytes(bytes.try_into().expect("four bytes")),
+            Err(error) => {
+                self.emu.status = Status::Error {
+                    message: format!("invalid Win32 stack: {error}"),
+                };
+                return;
+            }
+        };
         let call_len = 6;
-        let shim_addr = self.memory.mem().get_pod::<u32>(esp) - call_len;
-        let stack_args = esp + 8;
+        let Some(shim_addr) = return_address.checked_sub(call_len) else {
+            self.emu.status = Status::Error {
+                message: format!("invalid Win32 shim return address: {return_address:#010x}"),
+            };
+            return;
+        };
+        let Some(stack_args) = esp.checked_add(8) else {
+            self.emu.status = Status::Error {
+                message: format!("invalid Win32 stack argument address at {esp:#010x}"),
+            };
+            return;
+        };
 
         if let Some(mut callback) = self.emu.callbacks.remove(&shim_addr) {
             let result = callback.call(GuestCall {
@@ -629,9 +667,31 @@ impl MachineX<Emulator> {
         }
 
         let shim = match self.emu.shims.get(shim_addr) {
-            Ok(shim) => shim,
-            Err(name) => unimplemented!("{}", name),
+            Some(Ok(shim)) => shim,
+            Some(Err(name)) => {
+                self.emu.status = Status::Error {
+                    message: format!("unsupported Win32 service: {name}"),
+                };
+                return;
+            }
+            None => {
+                self.emu.status = Status::Error {
+                    message: format!("unsupported Win32 import reference at {shim_addr:#010x}"),
+                };
+                return;
+            }
         };
+        if self
+            .emu
+            .allowed_shims
+            .as_ref()
+            .is_some_and(|allowed| !allowed.contains(shim.name))
+        {
+            self.emu.status = Status::Error {
+                message: format!("unsupported Win32 service: {}", shim.name),
+            };
+            return;
+        }
 
         match shim.func {
             Handler::Sync(func) => {
@@ -640,7 +700,7 @@ impl MachineX<Emulator> {
             }
 
             Handler::Async(func) => {
-                let return_address = regs.eip;
+                let return_address = self.emu.x86.cpu().regs.eip;
                 let machine: *mut Machine = self as *mut _;
                 let future = Box::pin(async move {
                     let machine = unsafe { &mut *machine };
@@ -791,7 +851,25 @@ impl MachineX<Emulator> {
 mod tests {
     use super::*;
     use memory::ExtensionsMut;
+    use win32_system::{System, dll::Shim};
     use x86::Register;
+
+    unsafe fn test_shim(_sys: &mut dyn System, _stack_args: u32) -> ABIReturn {
+        42u32.into()
+    }
+
+    static TEST_SHIM: Shim = Shim {
+        name: "TestShim",
+        func: Handler::Sync(test_shim),
+    };
+
+    fn prime_syscall(machine: &mut Machine, shim_addr: u32) {
+        let stack = 0x1_0000;
+        machine.memory.mem().put_pod::<u32>(stack, shim_addr + 6);
+        let cpu = machine.emu.x86.new_cpu();
+        cpu.regs.set32(Register::ESP, stack);
+        cpu.state = x86::CPUState::SysCall;
+    }
 
     struct NoHost;
 
@@ -951,6 +1029,77 @@ mod tests {
                 message: "guest host-call limit reached at 0".into()
             }
         );
+    }
+
+    #[test]
+    fn no_runnable_cpu_becomes_a_stable_error() {
+        let mut machine = Machine::with_limits(Box::new(NoHost), MachineLimits::default()).unwrap();
+        machine.emu.x86.new_cpu().state = x86::CPUState::Free;
+
+        assert!(!machine.run());
+        assert_eq!(
+            machine.emu.status,
+            Status::Error {
+                message: "guest has no runnable CPU".into()
+            }
+        );
+    }
+
+    #[test]
+    fn unknown_shim_reference_becomes_a_stable_error() {
+        let mut machine = Machine::with_limits(Box::new(NoHost), MachineLimits::default()).unwrap();
+        prime_syscall(&mut machine, 0x2_0000);
+
+        assert!(!machine.run());
+        assert_eq!(
+            machine.emu.status,
+            Status::Error {
+                message: "unsupported Win32 import reference at 0x00020000".into()
+            }
+        );
+    }
+
+    #[test]
+    fn invalid_shim_stack_becomes_a_stable_error() {
+        let mut machine = Machine::with_limits(Box::new(NoHost), MachineLimits::default()).unwrap();
+        let cpu = machine.emu.x86.new_cpu();
+        cpu.regs.set32(Register::ESP, u32::MAX - 1);
+        cpu.state = x86::CPUState::SysCall;
+
+        assert!(!machine.run());
+        assert_eq!(
+            machine.emu.status,
+            Status::Error {
+                message: "invalid Win32 stack: guest address overflow".into()
+            }
+        );
+    }
+
+    #[test]
+    fn restricted_shim_is_rejected_before_dispatch() {
+        let mut machine = Machine::with_limits(Box::new(NoHost), MachineLimits::default()).unwrap();
+        machine.emu.shims.register(0x2_0000, Ok(&TEST_SHIM));
+        machine.restrict_shims(std::iter::empty::<&str>());
+        prime_syscall(&mut machine, 0x2_0000);
+
+        assert!(!machine.run());
+        assert_eq!(
+            machine.emu.status,
+            Status::Error {
+                message: "unsupported Win32 service: TestShim".into()
+            }
+        );
+    }
+
+    #[test]
+    fn restricted_shim_profile_dispatches_an_allowed_service() {
+        let mut machine = Machine::with_limits(Box::new(NoHost), MachineLimits::default()).unwrap();
+        machine.emu.shims.register(0x2_0000, Ok(&TEST_SHIM));
+        machine.restrict_shims(["TestShim"]);
+        prime_syscall(&mut machine, 0x2_0000);
+
+        assert!(machine.run());
+        assert_eq!(machine.emu.x86.cpu().regs.get32(Register::EAX), 42);
     }
 
     #[test]
