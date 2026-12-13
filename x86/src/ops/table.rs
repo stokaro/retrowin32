@@ -511,6 +511,7 @@ const OP_TAB: [Option<OpImp>; 2553] = {
     tab[iced_x86::Code::Movaps_xmmm128_xmm as usize] = Some(movaps_xmmm128_xmm);
     tab[iced_x86::Code::Movd_xmm_rm32 as usize] = Some(movd_xmm_rm32);
     tab[iced_x86::Code::Movd_rm32_xmm as usize] = Some(movd_rm32_xmm);
+    tab[iced_x86::Code::Pinsrw_xmm_r32m16_imm8 as usize] = Some(pinsrw_xmm_r32m16_imm8);
     tab[iced_x86::Code::Movlpd_xmm_m64 as usize] = Some(movlpd_xmm_m64);
     tab[iced_x86::Code::Movlpd_m64_xmm as usize] = Some(movlpd_m64_xmm);
     tab[iced_x86::Code::Movsd_xmm_xmmm64 as usize] = Some(movsd_xmm_xmmm64);
