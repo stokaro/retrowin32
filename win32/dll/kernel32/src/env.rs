@@ -42,6 +42,9 @@ pub fn GetEnvironmentStrings(sys: &dyn System) -> u32 {
     let len = measure.status().unwrap_err();
 
     let addr = sys.memory().process_heap.alloc(sys.mem(), len as u32);
+    if addr == 0 {
+        return 0;
+    }
 
     let mut encoder = EncoderAnsi::from_mem(sys.mem(), addr, len as u32);
     encode_env(&mut encoder, &state.env);
@@ -65,6 +68,9 @@ pub fn GetEnvironmentStringsW(sys: &dyn System) -> u32 {
     let len = measure.status().unwrap_err();
 
     let addr = sys.memory().process_heap.alloc(sys.mem(), len as u32);
+    if addr == 0 {
+        return 0;
+    }
 
     let mut encoder = EncoderWide::from_mem(sys.mem(), addr, len as u32);
     encode_env(&mut encoder, &state.env);
