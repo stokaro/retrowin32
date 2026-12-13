@@ -88,6 +88,36 @@ pub fn movaps_xmmm128_xmm(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
     }
 }
 
+/// `movups xmm,xmm/m128`: copy four packed single-precision values.
+///
+/// Memory operands may start at any byte boundary.
+pub fn movups_xmm_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let Some(source) = op1_xmmm128(cpu, mem, instruction) else {
+        return;
+    };
+    cpu.regs.set128(instruction.op0_register(), source);
+}
+
+/// `movups xmm/m128,xmm`: copy four packed single-precision values.
+///
+/// Memory operands may start at any byte boundary.
+pub fn movups_xmmm128_xmm(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let source = cpu.regs.get128(instruction.op1_register());
+    match instruction.op0_kind() {
+        OpKind::Register => cpu.regs.set128(instruction.op0_register(), source),
+        OpKind::Memory => {
+            let address = x86_addr(cpu, instruction);
+            if address.checked_add(16).is_none_or(|end| end > mem.len()) {
+                cpu.err(format!("oob at {address:x}+10"));
+                return;
+            }
+            mem.sub32_mut(address, 16)
+                .copy_from_slice(&source.to_le_bytes());
+        }
+        _ => unreachable!(),
+    }
+}
+
 /// `movd xmm,r/m32`: copy a doubleword and clear the upper 96 bits.
 pub fn movd_xmm_rm32(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
     let source = match instruction.op1_kind() {
@@ -297,6 +327,39 @@ mod tests {
             cpu.state,
             crate::x86::CPUState::Error("unaligned 128-bit operand at f".into())
         );
+    }
+
+    #[test]
+    fn movups_loads_an_unaligned_128_bit_memory_operand() {
+        let mut bytes = vec![0; 32];
+        bytes[..7].copy_from_slice(&[0x0F, 0x10, 0x05, 0x0F, 0, 0, 0]);
+        let value = 0xFEDC_BA98_7654_3210_0123_4567_89AB_CDEF_u128;
+        bytes[15..31].copy_from_slice(&value.to_le_bytes());
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+
+        movups_xmm_xmmm128(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(cpu.regs.get128(Register::XMM0), value);
+        assert_eq!(cpu.state, crate::x86::CPUState::Running);
+    }
+
+    #[test]
+    fn movups_stores_an_unaligned_128_bit_memory_operand() {
+        let mut bytes = vec![0; 32];
+        bytes[..7].copy_from_slice(&[0x0F, 0x11, 0x05, 0x0F, 0, 0, 0]);
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        let value = 0xFEDC_BA98_7654_3210_0123_4567_89AB_CDEF_u128;
+        cpu.regs.set128(Register::XMM0, value);
+        let mem = Mem::from_slice(&bytes);
+
+        movups_xmmm128_xmm(&mut cpu, mem, &instruction);
+
+        assert_eq!(mem.sub32(15, 16), value.to_le_bytes());
+        assert_eq!(cpu.state, crate::x86::CPUState::Running);
     }
 
     #[test]
