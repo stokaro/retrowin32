@@ -356,6 +356,11 @@ const OP_TAB: [Option<OpImp>; 2553] = {
     tab[iced_x86::Code::Setne_rm8 as usize] = Some(setne_rm8);
     tab[iced_x86::Code::Setge_rm8 as usize] = Some(setge_rm8);
     tab[iced_x86::Code::Sets_rm8 as usize] = Some(sets_rm8);
+    tab[iced_x86::Code::Seto_rm8 as usize] = Some(seto_rm8);
+    tab[iced_x86::Code::Setno_rm8 as usize] = Some(setno_rm8);
+    tab[iced_x86::Code::Setns_rm8 as usize] = Some(setns_rm8);
+    tab[iced_x86::Code::Setp_rm8 as usize] = Some(setp_rm8);
+    tab[iced_x86::Code::Setnp_rm8 as usize] = Some(setnp_rm8);
 
     tab[iced_x86::Code::Finit as usize] = Some(finit);
     tab[iced_x86::Code::Fninit as usize] = Some(finit);
