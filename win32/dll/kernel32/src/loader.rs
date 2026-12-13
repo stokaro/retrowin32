@@ -502,13 +502,16 @@ fn register_builtin_shims(sys: &mut dyn System, shims: &'static [Shim], hmodule:
 }
 
 pub fn get_symbol(sys: &dyn System, dll: &str, name: &str) -> u32 {
+    find_symbol(sys, dll, name).unwrap()
+}
+
+pub fn find_symbol(sys: &dyn System, dll: &str, name: &str) -> Option<u32> {
     let state = get_state(sys);
     let res = sys.resolve_dll(dll);
     let dll_name = res.name();
 
-    let module = state.modules.values().find(|m| m.name == dll_name).unwrap();
+    let module = state.modules.values().find(|m| m.name == dll_name)?;
     module
         .exports
         .resolve(&pe::ImportSymbol::Name(name.as_bytes()))
-        .unwrap()
 }

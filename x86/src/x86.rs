@@ -74,8 +74,29 @@ impl CPU {
     /// Set up the CPU such that we are making a Rust->x86 call, returning a Future
     /// that completes when the x86 call returns.
     pub fn call_x86(&mut self, mem: Mem, func: u32, args: Vec<u32>) -> X86Future {
+        self.call_x86_with_cleanup(mem, func, args, false)
+    }
+
+    /// Call a cdecl function, restoring the arguments from the stack after it
+    /// returns.  Windows API shims are normally stdcall; legacy plugin entry
+    /// points and callbacks use cdecl instead.
+    pub fn call_x86_cdecl(&mut self, mem: Mem, func: u32, args: Vec<u32>) -> X86Future {
+        self.call_x86_with_cleanup(mem, func, args, true)
+    }
+
+    fn call_x86_with_cleanup(
+        &mut self,
+        mem: Mem,
+        func: u32,
+        args: Vec<u32>,
+        caller_cleans_stack: bool,
+    ) -> X86Future {
         // Save original esp, as that's the marker that we use to know when the call is done.
         let esp = self.regs.get32(Register::ESP);
+        let argument_bytes = u32::try_from(args.len())
+            .expect("x86 call argument count must fit in u32")
+            .checked_mul(4)
+            .expect("x86 call argument byte count must fit in u32");
         // Push the args in reverse order.
         for &arg in args.iter().rev() {
             ops::push(self, mem, arg);
@@ -89,7 +110,11 @@ impl CPU {
         self.regs.set32(Register::ECX, 0);
         self.regs.set32(Register::EDX, 0);
 
-        X86Future { cpu: self, esp }
+        X86Future {
+            cpu: self,
+            esp,
+            caller_cleanup: caller_cleans_stack.then_some(argument_bytes),
+        }
     }
 
     /// Set up the CPU such that we are making an x86->async call, enqueuing a Future
@@ -155,6 +180,7 @@ pub struct X86Future {
     // https://github.com/rust-lang/futures-rs/issues/316
     cpu: *mut CPU,
     esp: u32,
+    caller_cleanup: Option<u32>,
 }
 impl Future for X86Future {
     type Output = u32;
@@ -162,7 +188,15 @@ impl Future for X86Future {
     fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
         let cpu = self.cpu;
         let cpu = unsafe { &mut *cpu };
-        if cpu.regs.get32(Register::ESP) == self.esp {
+        let current_esp = cpu.regs.get32(Register::ESP);
+        let completed = match self.caller_cleanup {
+            Some(argument_bytes) => current_esp.checked_add(argument_bytes) == Some(self.esp),
+            None => current_esp == self.esp,
+        };
+        if completed {
+            if self.caller_cleanup.is_some() {
+                cpu.regs.set32(Register::ESP, self.esp);
+            }
             Poll::Ready(cpu.regs.get32(Register::EAX))
         } else {
             Poll::Pending

@@ -8,7 +8,8 @@ mod machine_emu;
 
 #[cfg(feature = "x86-emu")]
 pub use machine_emu::{
-    MAX_GUEST_MEMORY_BYTES, MIN_GUEST_MEMORY_BYTES, MachineCreateError, MachineLimits,
+    GuestCall, GuestCallback, GuestMemoryError, MAX_GUEST_MEMORY_BYTES, MIN_GUEST_MEMORY_BYTES,
+    MachineCreateError, MachineLimits, ProcessInitError, TaskStartError,
 };
 #[cfg(feature = "x86-emu")]
 pub use x86;

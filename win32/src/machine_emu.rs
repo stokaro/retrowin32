@@ -26,6 +26,144 @@ pub struct MachineLimits {
     pub host_calls: Option<usize>,
 }
 
+/// A checked view of one cdecl call made by the guest.
+///
+/// The callback never receives the emulator's raw pointers.  This keeps host
+/// adapters safe even when the guest supplies an invalid packet address.
+pub struct GuestCall<'a> {
+    memory: memory::Mem<'a>,
+    stack_args: u32,
+}
+
+impl GuestCall<'_> {
+    pub fn argument_u32(&self, index: usize) -> Result<u32, GuestMemoryError> {
+        let byte_offset = index
+            .checked_mul(std::mem::size_of::<u32>())
+            .and_then(|offset| u32::try_from(offset).ok())
+            .ok_or(GuestMemoryError::AddressOverflow)?;
+        let address = self
+            .stack_args
+            .checked_add(byte_offset)
+            .ok_or(GuestMemoryError::AddressOverflow)?;
+        self.read_u32(address)
+    }
+
+    pub fn read_u32(&self, address: u32) -> Result<u32, GuestMemoryError> {
+        let bytes = self.read(address, std::mem::size_of::<u32>())?;
+        Ok(u32::from_le_bytes(bytes.try_into().expect("four bytes")))
+    }
+
+    pub fn read(&self, address: u32, length: usize) -> Result<&[u8], GuestMemoryError> {
+        let end = checked_guest_range(self.memory.len(), address, length)?;
+        Ok(self.memory.slice(address..end))
+    }
+
+    pub fn write(&mut self, address: u32, bytes: &[u8]) -> Result<(), GuestMemoryError> {
+        let end = checked_guest_range(self.memory.len(), address, bytes.len())?;
+        self.memory
+            .sub32_mut(address, end - address)
+            .copy_from_slice(bytes);
+        Ok(())
+    }
+}
+
+fn checked_guest_range(
+    memory_length: u32,
+    address: u32,
+    length: usize,
+) -> Result<u32, GuestMemoryError> {
+    let length = u32::try_from(length).map_err(|_| GuestMemoryError::AddressOverflow)?;
+    let end = address
+        .checked_add(length)
+        .ok_or(GuestMemoryError::AddressOverflow)?;
+    if end > memory_length {
+        return Err(GuestMemoryError::OutOfBounds {
+            address,
+            length,
+            memory_length,
+        });
+    }
+    Ok(end)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GuestMemoryError {
+    AddressOverflow,
+    OutOfBounds {
+        address: u32,
+        length: u32,
+        memory_length: u32,
+    },
+}
+
+impl std::fmt::Display for GuestMemoryError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AddressOverflow => formatter.write_str("guest address overflow"),
+            Self::OutOfBounds {
+                address,
+                length,
+                memory_length,
+            } => write!(
+                formatter,
+                "guest range {address:#x}+{length:#x} exceeds memory size {memory_length:#x}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for GuestMemoryError {}
+
+/// A safe host callback reached through a cdecl function pointer in the guest.
+pub trait GuestCallback {
+    fn call(&mut self, call: GuestCall<'_>) -> Result<u32, String>;
+}
+
+impl<F> GuestCallback for F
+where
+    F: FnMut(GuestCall<'_>) -> Result<u32, String>,
+{
+    fn call(&mut self, call: GuestCall<'_>) -> Result<u32, String> {
+        self(call)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProcessInitError {
+    NotInitialized,
+    AlreadyInitialized,
+}
+
+impl std::fmt::Display for ProcessInitError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotInitialized => formatter.write_str("guest process is not initialized"),
+            Self::AlreadyInitialized => formatter.write_str("guest process already initialized"),
+        }
+    }
+}
+
+impl std::error::Error for ProcessInitError {}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TaskStartError {
+    ProcessNotInitialized,
+    TaskAlreadyRunning,
+    NoGuestThread,
+}
+
+impl std::fmt::Display for TaskStartError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ProcessNotInitialized => formatter.write_str("guest process is not initialized"),
+            Self::TaskAlreadyRunning => formatter.write_str("a guest task is already running"),
+            Self::NoGuestThread => formatter.write_str("the guest has no initialized thread"),
+        }
+    }
+}
+
+impl std::error::Error for TaskStartError {}
+
 impl Default for MachineLimits {
     fn default() -> Self {
         Self {
@@ -93,6 +231,10 @@ pub struct Emulator {
 
     limits: MachineLimits,
     host_calls: usize,
+    process_initialized: bool,
+    callbacks: HashMap<u32, Box<dyn GuestCallback>>,
+    task_running: bool,
+    task_result: Option<Result<u32, String>>,
 }
 
 pub type Machine = MachineX<Emulator>;
@@ -118,6 +260,10 @@ impl MachineX<Emulator> {
                 breakpoints: Default::default(),
                 limits,
                 host_calls: 0,
+                process_initialized: false,
+                callbacks: HashMap::new(),
+                task_running: false,
+                task_result: None,
             },
             memory,
             host,
@@ -139,21 +285,9 @@ impl MachineX<Emulator> {
     }
 
     pub fn start_exe(&mut self, cmdline: String, relocate: Option<Option<u32>>) {
-        // Initialize the process heap.
-        // We use this for misc allocations like per-thread TEBs,
-        // so we need it to exist very early in process startup,
-        // before even the exe is loaded.  This means we need to be
-        // careful to not make it so big as to cover the memory region
-        // that the exe will be loaded into.
-        self.memory.create_process_heap();
-
-        let retrowin32_syscall = b"\x0f\x34\xc3"; // sysenter; ret
-
-        let exe_name = {
-            let mut state = kernel32::get_state(self);
-            state.init_process(&self.memory, retrowin32_syscall, cmdline);
-            state.cmdline.exe_name()
-        };
+        self.prepare_process(cmdline)
+            .expect("start_exe requires an uninitialized machine");
+        let exe_name = kernel32::get_state(self).cmdline.exe_name();
 
         let machine = self as *mut Machine;
         let cpu = self.emu.x86.new_cpu();
@@ -164,6 +298,151 @@ impl MachineX<Emulator> {
                 .unwrap();
             0
         }));
+    }
+
+    /// Initialize the Windows process state without loading an executable.
+    ///
+    /// Portable DLL hosts use this before installing a guest callback and
+    /// loading the module.  Initialization is deliberately one-shot.
+    pub fn prepare_process(&mut self, cmdline: String) -> Result<(), ProcessInitError> {
+        if self.emu.process_initialized {
+            return Err(ProcessInitError::AlreadyInitialized);
+        }
+
+        // The process heap is also used for the PEB, TEBs, host-owned packets,
+        // and callback stubs, so it must exist before a DLL can be loaded.
+        self.memory.create_process_heap();
+        let retrowin32_syscall = b"\x0f\x34\xc3"; // sysenter; ret
+        kernel32::get_state(self).init_process(&self.memory, retrowin32_syscall, cmdline);
+        self.emu.process_initialized = true;
+        Ok(())
+    }
+
+    /// Install a cdecl guest function that dispatches to a safe host callback.
+    ///
+    /// The returned 32-bit address can be stored in a guest ABI structure, for
+    /// example as HEM's `HiewGate` function pointer.  The guest retains its own
+    /// arguments, as required by cdecl.
+    pub fn install_cdecl_callback(
+        &mut self,
+        callback: impl GuestCallback + 'static,
+    ) -> Result<u32, ProcessInitError> {
+        if !self.emu.process_initialized {
+            return Err(ProcessInitError::NotInitialized);
+        }
+
+        let syscall = kernel32::loader::get_symbol(self, "retrowin32.dll", "retrowin32_syscall");
+        let stub = self.memory.alloc(12);
+        let mut bytes = [0u8; 12];
+        bytes[..2].copy_from_slice(&[0xFF, 0x15]); // call dword ptr [absolute]
+        bytes[2..6].copy_from_slice(&(stub + 8).to_le_bytes());
+        bytes[6] = 0xC3; // ret, leaving cdecl arguments to the caller
+        bytes[8..12].copy_from_slice(&syscall.to_le_bytes());
+        self.memory
+            .mem()
+            .sub32_mut(stub, bytes.len() as u32)
+            .copy_from_slice(&bytes);
+        self.memory
+            .labels
+            .insert(stub, "host cdecl callback".into());
+        self.emu.callbacks.insert(stub, Box::new(callback));
+        Ok(stub)
+    }
+
+    /// Begin loading a DLL and running its process-attach entry point.
+    ///
+    /// Drive the machine with [`Machine::run`] until it stops, then retrieve
+    /// the module handle with [`Machine::take_task_result`].
+    pub fn start_load_dll(&mut self, module_name: String) -> Result<(), TaskStartError> {
+        self.start_task()?;
+        if self.emu.x86.cpus.is_empty() {
+            self.emu.x86.new_cpu();
+            self.new_thread_impl(false, 1 << 20, 0, &[]);
+        }
+
+        let machine = self as *mut Machine;
+        self.emu.x86.cpu_mut().call_async(Box::pin(async move {
+            let machine = unsafe { &mut *machine };
+            let result = kernel32::loader::load_dll(machine, &module_name)
+                .await
+                .map(|module| module.to_raw())
+                .map_err(|error| error.to_string());
+            machine.finish_task(result);
+            0xFFFF_FFF0
+        }));
+        Ok(())
+    }
+
+    /// Begin one call to a guest cdecl function.
+    pub fn start_guest_call(
+        &mut self,
+        function: u32,
+        arguments: Vec<u32>,
+    ) -> Result<(), TaskStartError> {
+        self.start_task()?;
+        if self.emu.x86.cpus.is_empty() {
+            self.emu.task_running = false;
+            return Err(TaskStartError::NoGuestThread);
+        }
+
+        let machine = self as *mut Machine;
+        self.emu.x86.cpu_mut().call_async(Box::pin(async move {
+            let machine = unsafe { &mut *machine };
+            let value = machine.call_x86_cdecl(function, arguments).await;
+            machine.finish_task(Ok(value));
+            0xFFFF_FFF0
+        }));
+        Ok(())
+    }
+
+    pub fn export_address(&self, module: &str, name: &str) -> Option<u32> {
+        kernel32::loader::find_symbol(self, module, name)
+    }
+
+    pub fn take_task_result(&mut self) -> Option<Result<u32, String>> {
+        let result = self.emu.task_result.take()?;
+        self.emu.status = Status::Running;
+        Some(result)
+    }
+
+    pub fn allocate_guest_bytes(&self, bytes: &[u8]) -> Result<u32, GuestMemoryError> {
+        let size = u32::try_from(bytes.len()).map_err(|_| GuestMemoryError::AddressOverflow)?;
+        let address = self.memory.alloc(size.max(1));
+        if !bytes.is_empty() {
+            self.memory
+                .mem()
+                .sub32_mut(address, size)
+                .copy_from_slice(bytes);
+        }
+        Ok(address)
+    }
+
+    pub fn read_guest_bytes(
+        &self,
+        address: u32,
+        length: usize,
+    ) -> Result<Vec<u8>, GuestMemoryError> {
+        let memory = self.memory.mem();
+        let end = checked_guest_range(memory.len(), address, length)?;
+        Ok(memory.slice(address..end).to_vec())
+    }
+
+    fn start_task(&mut self) -> Result<(), TaskStartError> {
+        if !self.emu.process_initialized {
+            return Err(TaskStartError::ProcessNotInitialized);
+        }
+        if self.emu.task_running || self.emu.task_result.is_some() {
+            return Err(TaskStartError::TaskAlreadyRunning);
+        }
+        self.emu.status = Status::Running;
+        self.emu.task_running = true;
+        Ok(())
+    }
+
+    fn finish_task(&mut self, result: Result<u32, String>) {
+        self.emu.task_running = false;
+        self.emu.task_result = Some(result);
+        self.emu.status = Status::Blocked;
     }
 
     pub fn single_step(&mut self) {
@@ -313,13 +592,30 @@ impl MachineX<Emulator> {
         let esp = regs.get32(x86::Register::ESP);
         let call_len = 6;
         let shim_addr = self.memory.mem().get_pod::<u32>(esp) - call_len;
+        let stack_args = esp + 8;
+
+        if let Some(mut callback) = self.emu.callbacks.remove(&shim_addr) {
+            let result = callback.call(GuestCall {
+                memory: self.memory.mem(),
+                stack_args,
+            });
+            self.emu.callbacks.insert(shim_addr, callback);
+            match result {
+                Ok(value) => self.post_syscall(ABIReturn::U32(value)),
+                Err(message) => {
+                    self.emu.status = Status::Error {
+                        message: format!("guest callback failed: {message}"),
+                    };
+                }
+            }
+            return;
+        }
 
         let shim = match self.emu.shims.get(shim_addr) {
             Ok(shim) => shim,
             Err(name) => unimplemented!("{}", name),
         };
 
-        let stack_args = esp + 8;
         match shim.func {
             Handler::Sync(func) => {
                 let ret = unsafe { func(self, stack_args) };
@@ -345,6 +641,14 @@ impl MachineX<Emulator> {
             .x86
             .cpu_mut()
             .call_x86(self.memory.mem(), func, args)
+            .await
+    }
+
+    pub async fn call_x86_cdecl(&mut self, func: u32, args: Vec<u32>) -> u32 {
+        self.emu
+            .x86
+            .cpu_mut()
+            .call_x86_cdecl(self.memory.mem(), func, args)
             .await
     }
 
@@ -470,6 +774,7 @@ impl MachineX<Emulator> {
 mod tests {
     use super::*;
     use memory::ExtensionsMut;
+    use x86::Register;
 
     struct NoHost;
 
@@ -628,6 +933,129 @@ mod tests {
             Status::Error {
                 message: "guest host-call limit reached at 0".into()
             }
+        );
+    }
+
+    #[test]
+    fn safe_cdecl_callback_reads_and_writes_guest_packets() {
+        let limits = MachineLimits {
+            memory_bytes: 64 << 20,
+            instructions: Some(100),
+            host_calls: Some(1),
+        };
+        let mut machine = Machine::with_limits(Box::new(NoHost), limits).unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        let callback = machine
+            .install_cdecl_callback(|mut call: GuestCall<'_>| {
+                let packet = call.argument_u32(0).map_err(|error| error.to_string())?;
+                let value = call.read_u32(packet).map_err(|error| error.to_string())?;
+                call.write(packet, &(value + 1).to_le_bytes())
+                    .map_err(|error| error.to_string())?;
+                Ok(37)
+            })
+            .unwrap();
+        let packet = machine.memory.alloc(4);
+        let stack = machine.memory.alloc(12);
+        machine.memory.mem().put_pod(packet, 0x158u32);
+        machine.memory.mem().put_pod(stack, callback + 6);
+        machine.memory.mem().put_pod(stack + 4, 0u32);
+        machine.memory.mem().put_pod(stack + 8, packet);
+        let cpu = machine.emu.x86.new_cpu();
+        cpu.regs.set32(Register::ESP, stack);
+        cpu.state = x86::CPUState::SysCall;
+
+        assert!(machine.run());
+
+        assert_eq!(machine.memory.mem().get_pod::<u32>(packet), 0x159);
+        assert_eq!(machine.emu.x86.cpu().regs.get32(Register::EAX), 37);
+        assert_eq!(machine.host_call_count(), 1);
+    }
+
+    #[test]
+    fn safe_cdecl_callback_rejects_an_invalid_guest_packet() {
+        let mut machine = Machine::with_limits(
+            Box::new(NoHost),
+            MachineLimits {
+                memory_bytes: 64 << 20,
+                instructions: Some(100),
+                host_calls: Some(1),
+            },
+        )
+        .unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        let callback = machine
+            .install_cdecl_callback(|call: GuestCall<'_>| {
+                let packet = call.argument_u32(0).map_err(|error| error.to_string())?;
+                call.read_u32(packet).map_err(|error| error.to_string())
+            })
+            .unwrap();
+        let stack = machine.memory.alloc(12);
+        machine.memory.mem().put_pod(stack, callback + 6);
+        machine.memory.mem().put_pod(stack + 4, 0u32);
+        machine.memory.mem().put_pod(stack + 8, u32::MAX - 1);
+        let cpu = machine.emu.x86.new_cpu();
+        cpu.regs.set32(Register::ESP, stack);
+        cpu.state = x86::CPUState::SysCall;
+
+        assert!(!machine.run());
+
+        assert_eq!(
+            machine.emu.status,
+            Status::Error {
+                message: "guest callback failed: guest address overflow".into()
+            }
+        );
+    }
+
+    #[test]
+    fn portable_dll_lifecycle_loads_then_calls_a_host_callback() {
+        let mut machine = Machine::with_limits(
+            Box::new(NoHost),
+            MachineLimits {
+                memory_bytes: 64 << 20,
+                instructions: Some(50_000),
+                host_calls: Some(16),
+            },
+        )
+        .unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        let callback = machine
+            .install_cdecl_callback(|call: GuestCall<'_>| {
+                Ok(call.argument_u32(0).map_err(|error| error.to_string())? + 1)
+            })
+            .unwrap();
+
+        machine
+            .start_load_dll("retrowin32_test.dll".into())
+            .unwrap();
+        run_bounded(&mut machine);
+        let module = machine.take_task_result().unwrap().unwrap();
+        assert_ne!(module, 0);
+        assert!(
+            machine
+                .export_address("retrowin32_test.dll", "retrowin32_test_callback1")
+                .is_some()
+        );
+
+        machine.start_guest_call(callback, vec![0x158]).unwrap();
+        run_bounded(&mut machine);
+
+        assert_eq!(machine.take_task_result().unwrap().unwrap(), 0x159);
+    }
+
+    fn run_bounded(machine: &mut Machine) {
+        for _ in 0..100_000 {
+            if !machine.run() {
+                return;
+            }
+        }
+        panic!(
+            "guest task did not stop: status={:?} cpu={:?} eip={:#x} instructions={} host_calls={}",
+            machine.emu.status,
+            machine.emu.x86.cpu().state,
+            machine.emu.x86.cpu().regs.eip,
+            machine.emu.x86.instr_count,
+            machine.emu.host_calls,
         );
     }
 }
