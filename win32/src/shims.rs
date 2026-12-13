@@ -23,11 +23,10 @@ impl Shims {
         self.shims.insert(addr, shim);
     }
 
-    pub fn get(&self, addr: u32) -> Result<&Shim, &str> {
-        match self.shims.get(&addr) {
-            Some(Ok(shim)) => Ok(shim),
-            Some(Err(name)) => Err(name),
-            None => panic!("unknown import reference at {:x}", addr),
-        }
+    pub fn get(&self, addr: u32) -> Option<Result<&Shim, &str>> {
+        self.shims.get(&addr).map(|shim| match shim {
+            Ok(shim) => Ok(*shim),
+            Err(name) => Err(name.as_str()),
+        })
     }
 }

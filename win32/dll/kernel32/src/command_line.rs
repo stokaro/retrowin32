@@ -34,6 +34,9 @@ impl State {
             let ptr = memory
                 .process_heap
                 .alloc(memory.mem(), cmdline.len() as u32);
+            if ptr == 0 {
+                return 0;
+            }
             memory
                 .mem()
                 .sub32_mut(ptr, cmdline.len() as u32)
@@ -51,6 +54,9 @@ impl State {
             let ptr = memory
                 .process_heap
                 .alloc(memory.mem(), cmdline16.byte_size() as u32);
+            if ptr == 0 {
+                return 0;
+            }
             memory
                 .mem()
                 .sub32_mut(ptr, cmdline16.byte_size() as u32)

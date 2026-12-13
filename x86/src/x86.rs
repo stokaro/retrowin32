@@ -9,8 +9,10 @@ use crate::{
 };
 use memory::Mem;
 use std::{
+    cell::Cell,
     future::Future,
     pin::Pin,
+    rc::Rc,
     task::{Context, Poll},
 };
 
@@ -51,11 +53,41 @@ pub struct CPU {
     /// If eip==MAGIC_ADDR, then the next step is to poll a future rather than
     /// executing a basic block.  The future result sets the next eip.
     futures: Vec<BoxFuture<u32>>,
+
+    work: Rc<Cell<WorkBudget>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct WorkBudget {
+    used: usize,
+    limit: Option<usize>,
 }
 
 impl CPU {
     pub fn err(&mut self, msg: String) {
         self.state = CPUState::Error(msg);
+    }
+
+    pub(crate) fn charge_bulk_memory(&mut self, bytes: usize) -> bool {
+        let budget = self.work.get();
+        if budget.limit.is_none() {
+            return true;
+        }
+        let Some(used) = budget.used.checked_add(bytes) else {
+            self.err("guest bulk-memory work counter overflow".into());
+            return false;
+        };
+        if let Some(limit) = budget.limit
+            && used > limit
+        {
+            self.err(format!(
+                "guest bulk-memory work limit reached: used {}, requested {}, limit {} bytes",
+                budget.used, bytes, limit
+            ));
+            return false;
+        }
+        self.work.set(WorkBudget { used, ..budget });
+        true
     }
 
     /// Jump to an address, verifying it's within valid bounds.
@@ -74,8 +106,29 @@ impl CPU {
     /// Set up the CPU such that we are making a Rust->x86 call, returning a Future
     /// that completes when the x86 call returns.
     pub fn call_x86(&mut self, mem: Mem, func: u32, args: Vec<u32>) -> X86Future {
+        self.call_x86_with_cleanup(mem, func, args, false)
+    }
+
+    /// Call a cdecl function, restoring the arguments from the stack after it
+    /// returns.  Windows API shims are normally stdcall; legacy plugin entry
+    /// points and callbacks use cdecl instead.
+    pub fn call_x86_cdecl(&mut self, mem: Mem, func: u32, args: Vec<u32>) -> X86Future {
+        self.call_x86_with_cleanup(mem, func, args, true)
+    }
+
+    fn call_x86_with_cleanup(
+        &mut self,
+        mem: Mem,
+        func: u32,
+        args: Vec<u32>,
+        caller_cleans_stack: bool,
+    ) -> X86Future {
         // Save original esp, as that's the marker that we use to know when the call is done.
         let esp = self.regs.get32(Register::ESP);
+        let argument_bytes = u32::try_from(args.len())
+            .expect("x86 call argument count must fit in u32")
+            .checked_mul(4)
+            .expect("x86 call argument byte count must fit in u32");
         // Push the args in reverse order.
         for &arg in args.iter().rev() {
             ops::push(self, mem, arg);
@@ -89,7 +142,11 @@ impl CPU {
         self.regs.set32(Register::ECX, 0);
         self.regs.set32(Register::EDX, 0);
 
-        X86Future { cpu: self, esp }
+        X86Future {
+            cpu: self,
+            esp,
+            caller_cleanup: caller_cleans_stack.then_some(argument_bytes),
+        }
     }
 
     /// Set up the CPU such that we are making an x86->async call, enqueuing a Future
@@ -155,6 +212,7 @@ pub struct X86Future {
     // https://github.com/rust-lang/futures-rs/issues/316
     cpu: *mut CPU,
     esp: u32,
+    caller_cleanup: Option<u32>,
 }
 impl Future for X86Future {
     type Output = u32;
@@ -162,7 +220,15 @@ impl Future for X86Future {
     fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
         let cpu = self.cpu;
         let cpu = unsafe { &mut *cpu };
-        if cpu.regs.get32(Register::ESP) == self.esp {
+        let current_esp = cpu.regs.get32(Register::ESP);
+        let completed = match self.caller_cleanup {
+            Some(argument_bytes) => current_esp.checked_add(argument_bytes) == Some(self.esp),
+            None => current_esp == self.esp,
+        };
+        if completed {
+            if self.caller_cleanup.is_some() {
+                cpu.regs.set32(Register::ESP, self.esp);
+            }
             Poll::Ready(cpu.regs.get32(Register::EAX))
         } else {
             Poll::Pending
@@ -199,6 +265,8 @@ pub struct X86 {
     /// Total number of instructions executed.
     pub instr_count: usize,
 
+    work: Rc<Cell<WorkBudget>>,
+
     pub icache: InstrCache,
 }
 
@@ -208,8 +276,18 @@ impl X86 {
             cpus: Default::default(),
             cur_cpu: 0,
             instr_count: 0,
+            work: Default::default(),
             icache: InstrCache::default(),
         }
+    }
+
+    pub fn set_bulk_memory_limit(&mut self, limit: Option<usize>) {
+        debug_assert!(self.cpus.is_empty());
+        self.work.set(WorkBudget { used: 0, limit });
+    }
+
+    pub fn bulk_memory_work(&self) -> usize {
+        self.work.get().used
     }
 
     pub fn cpu(&self) -> &CPU {
@@ -221,7 +299,11 @@ impl X86 {
     }
 
     pub fn new_cpu(&mut self) -> &mut CPU {
-        self.cpus.push(Box::pin(CPU::default()));
+        let cpu = CPU {
+            work: Rc::clone(&self.work),
+            ..CPU::default()
+        };
+        self.cpus.push(Box::pin(cpu));
         self.cpus.last_mut().unwrap()
     }
 
@@ -234,7 +316,7 @@ impl X86 {
     }
 
     /// Schedule the next runnable thread to run.
-    pub fn schedule(&mut self) {
+    pub fn schedule(&mut self) -> bool {
         // log::info!(
         //     "cpustate {:?}",
         //     self.cpus
@@ -250,7 +332,7 @@ impl X86 {
             match self.cpus[i].state {
                 CPUState::Running | CPUState::SysCall | CPUState::Error(_) => {
                     self.cur_cpu = i;
-                    return;
+                    return true;
                 }
                 _ => {}
             }
@@ -263,7 +345,7 @@ impl X86 {
                 CPUState::Running | CPUState::Free => {}
                 CPUState::DebugBreak | CPUState::Error(_) | CPUState::SysCall => {
                     self.cur_cpu = i;
-                    return;
+                    return true;
                 }
                 CPUState::Blocked(wait) => match soonest {
                     None => soonest = Some((i, wait)),
@@ -275,11 +357,15 @@ impl X86 {
                 },
             }
         }
-        self.cur_cpu = soonest.unwrap().0;
+        let Some((cpu, _)) = soonest else {
+            return false;
+        };
+        self.cur_cpu = cpu;
 
         // if self.cur_cpu != prev || !self.cpu().state.is_running() {
         //     log::info!("cpu {prev}=>{} {:?}", self.cur_cpu, self.cpu().state);
         // }
+        true
     }
 
     /// Execute one basic block starting at current ip.
@@ -293,5 +379,26 @@ impl X86 {
         let block = self.icache.get_block(mem, cpu.regs.eip);
         let count = cpu.execute_block(mem, block);
         self.instr_count = self.instr_count.wrapping_add(count);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bulk_memory_budget_is_shared_by_every_guest_thread() {
+        let mut x86 = X86::new();
+        x86.set_bulk_memory_limit(Some(3));
+        assert!(x86.new_cpu().charge_bulk_memory(2));
+        assert!(!x86.new_cpu().charge_bulk_memory(2));
+
+        assert_eq!(x86.bulk_memory_work(), 2);
+        assert_eq!(
+            x86.cpus[1].state,
+            CPUState::Error(
+                "guest bulk-memory work limit reached: used 2, requested 2, limit 3 bytes".into()
+            )
+        );
     }
 }

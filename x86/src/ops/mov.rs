@@ -136,38 +136,186 @@ pub fn movzx_r16_rm8(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
     x.set(y);
 }
 
-/// cmov: Conditional Move
-pub fn cmovae_r32_rm32(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
+fn cmov_r32_rm32(condition: bool, cpu: &mut CPU, mem: Mem, instr: &Instruction) {
     let y = op1_rm32(cpu, mem, instr);
     let x = rm32(cpu, mem, instr);
-    if !cpu.flags.contains(Flags::CF) {
+    if condition {
         x.set(y);
     }
 }
 
-/// cmov: Conditional Move
+/// cmovo: Conditional Move
+pub fn cmovo_r32_rm32(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
+    cmov_r32_rm32(cpu.flags.contains(Flags::OF), cpu, mem, instr);
+}
+
+/// cmovno: Conditional Move
+pub fn cmovno_r32_rm32(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
+    cmov_r32_rm32(!cpu.flags.contains(Flags::OF), cpu, mem, instr);
+}
+
+/// cmovb: Conditional Move
 pub fn cmovb_r32_rm32(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
-    let y = op1_rm32(cpu, mem, instr);
-    let x = rm32(cpu, mem, instr);
-    if cpu.flags.contains(Flags::CF) {
-        x.set(y);
-    }
+    cmov_r32_rm32(cpu.flags.contains(Flags::CF), cpu, mem, instr);
 }
 
-/// cmov: Conditional Move
+/// cmovae: Conditional Move
+pub fn cmovae_r32_rm32(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
+    cmov_r32_rm32(!cpu.flags.contains(Flags::CF), cpu, mem, instr);
+}
+
+/// cmove: Conditional Move
 pub fn cmove_r32_rm32(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
-    let y = op1_rm32(cpu, mem, instr);
-    let x = rm32(cpu, mem, instr);
-    if cpu.flags.contains(Flags::ZF) {
-        x.set(y);
-    }
+    cmov_r32_rm32(cpu.flags.contains(Flags::ZF), cpu, mem, instr);
 }
 
-/// cmov: Conditional Move
+/// cmovne: Conditional Move
 pub fn cmovne_r32_rm32(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
-    let y = op1_rm32(cpu, mem, instr);
-    let x = rm32(cpu, mem, instr);
-    if !cpu.flags.contains(Flags::ZF) {
-        x.set(y);
+    cmov_r32_rm32(!cpu.flags.contains(Flags::ZF), cpu, mem, instr);
+}
+
+/// cmovbe: Conditional Move
+pub fn cmovbe_r32_rm32(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
+    cmov_r32_rm32(cpu.flags.intersects(Flags::CF | Flags::ZF), cpu, mem, instr);
+}
+
+/// cmova: Conditional Move
+pub fn cmova_r32_rm32(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
+    cmov_r32_rm32(
+        !cpu.flags.intersects(Flags::CF | Flags::ZF),
+        cpu,
+        mem,
+        instr,
+    );
+}
+
+/// cmovs: Conditional Move
+pub fn cmovs_r32_rm32(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
+    cmov_r32_rm32(cpu.flags.contains(Flags::SF), cpu, mem, instr);
+}
+
+/// cmovns: Conditional Move
+pub fn cmovns_r32_rm32(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
+    cmov_r32_rm32(!cpu.flags.contains(Flags::SF), cpu, mem, instr);
+}
+
+/// cmovp: Conditional Move
+pub fn cmovp_r32_rm32(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
+    cmov_r32_rm32(cpu.flags.contains(Flags::PF), cpu, mem, instr);
+}
+
+/// cmovnp: Conditional Move
+pub fn cmovnp_r32_rm32(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
+    cmov_r32_rm32(!cpu.flags.contains(Flags::PF), cpu, mem, instr);
+}
+
+/// cmovl: Conditional Move
+pub fn cmovl_r32_rm32(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
+    cmov_r32_rm32(
+        cpu.flags.contains(Flags::SF) != cpu.flags.contains(Flags::OF),
+        cpu,
+        mem,
+        instr,
+    );
+}
+
+/// cmovge: Conditional Move
+pub fn cmovge_r32_rm32(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
+    cmov_r32_rm32(
+        cpu.flags.contains(Flags::SF) == cpu.flags.contains(Flags::OF),
+        cpu,
+        mem,
+        instr,
+    );
+}
+
+/// cmovle: Conditional Move
+pub fn cmovle_r32_rm32(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
+    cmov_r32_rm32(
+        cpu.flags.contains(Flags::ZF)
+            || cpu.flags.contains(Flags::SF) != cpu.flags.contains(Flags::OF),
+        cpu,
+        mem,
+        instr,
+    );
+}
+
+/// cmovg: Conditional Move
+pub fn cmovg_r32_rm32(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
+    cmov_r32_rm32(
+        !cpu.flags.contains(Flags::ZF)
+            && cpu.flags.contains(Flags::SF) == cpu.flags.contains(Flags::OF),
+        cpu,
+        mem,
+        instr,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced_x86::{Decoder, DecoderOptions};
+
+    fn flags(bits: u8) -> Flags {
+        let mut flags = Flags::empty();
+        for (bit, flag) in [Flags::CF, Flags::PF, Flags::ZF, Flags::SF, Flags::OF]
+            .into_iter()
+            .enumerate()
+        {
+            flags.set(flag, bits & (1 << bit) != 0);
+        }
+        flags
+    }
+
+    fn condition(index: u8, flags: Flags) -> bool {
+        match index {
+            0x0 => flags.contains(Flags::OF),
+            0x1 => !flags.contains(Flags::OF),
+            0x2 => flags.contains(Flags::CF),
+            0x3 => !flags.contains(Flags::CF),
+            0x4 => flags.contains(Flags::ZF),
+            0x5 => !flags.contains(Flags::ZF),
+            0x6 => flags.intersects(Flags::CF | Flags::ZF),
+            0x7 => !flags.intersects(Flags::CF | Flags::ZF),
+            0x8 => flags.contains(Flags::SF),
+            0x9 => !flags.contains(Flags::SF),
+            0xA => flags.contains(Flags::PF),
+            0xB => !flags.contains(Flags::PF),
+            0xC => flags.contains(Flags::SF) != flags.contains(Flags::OF),
+            0xD => flags.contains(Flags::SF) == flags.contains(Flags::OF),
+            0xE => {
+                flags.contains(Flags::ZF) || flags.contains(Flags::SF) != flags.contains(Flags::OF)
+            }
+            0xF => {
+                !flags.contains(Flags::ZF) && flags.contains(Flags::SF) == flags.contains(Flags::OF)
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn every_cmovcc_condition_decodes_and_follows_its_flags() {
+        for index in 0..=0xF {
+            let bytes = [0x0F, 0x40 + index, 0xC1]; // cmovcc eax,ecx
+            for flag_bits in 0..32 {
+                let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+                let instruction = decoder.decode();
+                let operation = crate::ops::decode(&instruction)
+                    .unwrap_or_else(|| panic!("missing {instruction}"));
+                let mut cpu = CPU::default();
+                cpu.flags = flags(flag_bits);
+                cpu.regs.set32(Register::EAX, 0x1111_1111);
+                cpu.regs.set32(Register::ECX, 0x2222_2222);
+
+                operation.execute(&mut cpu, Mem::from_slice(&bytes));
+
+                let expected = if condition(index, cpu.flags) {
+                    0x2222_2222
+                } else {
+                    0x1111_1111
+                };
+                assert_eq!(cpu.regs.get32(Register::EAX), expected);
+            }
+        }
     }
 }

@@ -4,12 +4,14 @@ mod imports;
 pub mod parse;
 mod relocations;
 mod resources;
+mod validation;
 
 pub use exports::*;
 pub use file::*;
 pub use imports::*;
 pub use relocations::*;
 pub use resources::*;
+pub use validation::*;
 
 /// Read a C-style nul terminated string from a buffer.
 /// Various PE structures use these, sometimes with an optional nul.

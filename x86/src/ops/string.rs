@@ -13,6 +13,12 @@ enum Size {
     Dword = 4,
 }
 
+impl Size {
+    fn bytes(self) -> usize {
+        self as usize
+    }
+}
+
 #[derive(Debug)]
 enum Rep {
     REP,
@@ -48,8 +54,18 @@ impl Rep {
 /// Looping logic of various 'rep' prefixes, generalized for different instructions.
 /// Note: some instructions do not have varying Reps and it is important to treat them
 /// as plain REP; e.g. "REPNE MOVS" just means "REP MOVS".
-fn rep(cpu: &mut CPU, mem: Mem, rep: Rep, size: Size, func: impl Fn(&mut CPU, Mem, Size)) {
+fn rep(
+    cpu: &mut CPU,
+    mem: Mem,
+    rep: Rep,
+    size: Size,
+    work_per_iteration: usize,
+    func: impl Fn(&mut CPU, Mem, Size),
+) {
     while cpu.regs.get32(Register::ECX) > 0 {
+        if !cpu.charge_bulk_memory(work_per_iteration) {
+            break;
+        }
         func(cpu, mem, size);
         *cpu.regs.get32_mut(Register::ECX) -= 1;
         match rep {
@@ -57,6 +73,12 @@ fn rep(cpu: &mut CPU, mem: Mem, rep: Rep, size: Size, func: impl Fn(&mut CPU, Me
             Rep::REPNE if cpu.flags.contains(Flags::ZF) => break,
             _ => {}
         }
+    }
+}
+
+fn once(cpu: &mut CPU, mem: Mem, size: Size, work: usize, func: impl Fn(&mut CPU, Mem, Size)) {
+    if cpu.charge_bulk_memory(work) {
+        func(cpu, mem, size);
     }
 }
 
@@ -89,10 +111,11 @@ fn cmps_single(cpu: &mut CPU, mem: Mem, size: Size) {
 
 /// cmps: Compare String Operands
 fn cmps(cpu: &mut CPU, mem: Mem, instr: &Instruction, size: Size) {
+    let work = size.bytes() * 2;
     if let Some(r) = Rep::from_instr(instr) {
-        rep(cpu, mem, r, size, cmps_single);
+        rep(cpu, mem, r, size, work, cmps_single);
     } else {
-        cmps_single(cpu, mem, size);
+        once(cpu, mem, size, work, cmps_single);
     }
 }
 
@@ -138,10 +161,11 @@ fn movs_single(cpu: &mut CPU, mem: Mem, size: Size) {
 
 /// movs: Move Data From String to String
 fn movs(cpu: &mut CPU, mem: Mem, instr: &Instruction, size: Size) {
+    let work = size.bytes() * 2;
     if Rep::is_rep(instr) {
-        rep(cpu, mem, Rep::REP, size, movs_single);
+        rep(cpu, mem, Rep::REP, size, work, movs_single);
     } else {
-        movs_single(cpu, mem, size);
+        once(cpu, mem, size, work, movs_single);
     }
 }
 
@@ -186,9 +210,9 @@ fn scas_single(cpu: &mut CPU, mem: Mem, size: Size) {
 /// scas: Scan String
 fn scas(cpu: &mut CPU, mem: Mem, instr: &Instruction, size: Size) {
     if let Some(r) = Rep::from_instr(instr) {
-        rep(cpu, mem, r, size, scas_single);
+        rep(cpu, mem, r, size, size.bytes(), scas_single);
     } else {
-        scas_single(cpu, mem, size);
+        once(cpu, mem, size, size.bytes(), scas_single);
     }
 }
 
@@ -232,9 +256,9 @@ fn stos_single(cpu: &mut CPU, mem: Mem, size: Size) {
 /// stos: Store String
 fn stos(cpu: &mut CPU, mem: Mem, instr: &Instruction, size: Size) {
     if Rep::is_rep(instr) {
-        rep(cpu, mem, Rep::REP, size, stos_single);
+        rep(cpu, mem, Rep::REP, size, size.bytes(), stos_single);
     } else {
-        stos_single(cpu, mem, size);
+        once(cpu, mem, size, size.bytes(), stos_single);
     }
 }
 
@@ -281,9 +305,9 @@ fn lods_single(cpu: &mut CPU, mem: Mem, size: Size) {
 /// lods: Load String
 fn lods(cpu: &mut CPU, mem: Mem, instr: &Instruction, size: Size) {
     if Rep::is_rep(instr) {
-        rep(cpu, mem, Rep::REP, size, lods_single);
+        rep(cpu, mem, Rep::REP, size, size.bytes(), lods_single);
     } else {
-        lods_single(cpu, mem, size);
+        once(cpu, mem, size, size.bytes(), lods_single);
     }
 }
 

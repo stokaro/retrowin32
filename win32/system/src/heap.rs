@@ -2,11 +2,9 @@
 //! and also for win32-visible allocations created by other calls (like in
 //! DirectDraw).
 
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::BTreeMap};
 
-use memory::{Extensions, ExtensionsMut, Mem};
-
-use crate::memory::align_to;
+use memory::{ExtensionsMut, Mem};
 
 pub struct Heap {
     pub addr: u32,
@@ -23,27 +21,16 @@ impl Heap {
         }
     }
 
-    fn range(&self) -> std::ops::Range<u32> {
-        self.addr..self.addr + self.size
-    }
-
     pub fn alloc(&self, mem: Mem, size: u32) -> u32 {
-        self.freelist
-            .borrow_mut()
-            .alloc(mem, size)
-            .unwrap_or_else(|| panic!("heap size {:x} oom {:x}", self.size, size))
+        self.freelist.borrow_mut().alloc(mem, size).unwrap_or(0)
     }
 
-    pub fn size(&self, mem: Mem, addr: u32) -> u32 {
-        mem.get_pod::<u32>(addr - 4) - 4
+    pub fn size(&self, _mem: Mem, addr: u32) -> Option<u32> {
+        self.freelist.borrow().size(addr)
     }
 
-    pub fn free(&self, mem: Mem, addr: u32) {
-        if !self.range().contains(&(addr - 4)) {
-            log::error!("free of addr not on heap");
-            return;
-        }
-        self.freelist.borrow_mut().free(mem, addr);
+    pub fn free(&self, _mem: Mem, addr: u32) -> bool {
+        self.freelist.borrow_mut().free(addr)
     }
 }
 
@@ -56,40 +43,49 @@ impl Default for Heap {
 
 struct FreeList {
     nodes: Vec<FreeNode>,
+    live: BTreeMap<u32, u32>,
 }
 
 impl FreeList {
     fn new(addr: u32, size: u32) -> Self {
         FreeList {
             nodes: vec![FreeNode { addr, size }],
+            live: BTreeMap::new(),
         }
     }
 
     fn alloc(&mut self, mem: Mem, size: u32) -> Option<u32> {
-        let size = align_to(size, 4) + 4;
-        let i = self.nodes.iter().position(|f| f.size >= size)?;
+        let payload = size.max(1).checked_add(3)? & !3;
+        let size = payload.checked_add(4)?;
+        let i = self.nodes.iter().position(|free| free.size >= size)?;
         let free = &mut self.nodes[i];
         let addr = free.addr;
-        free.size -= size;
-        free.addr += size;
+        free.size = free.size.checked_sub(size)?;
+        free.addr = free.addr.checked_add(size)?;
         if free.size == 0 {
             self.nodes.remove(i);
         }
         mem.put_pod::<u32>(addr, size);
-        Some(addr + 4)
+        let payload = addr.checked_add(4)?;
+        self.live.insert(payload, size);
+        Some(payload)
     }
 
-    fn free(&mut self, mem: Mem, addr: u32) {
-        let addr = addr - 4;
-        let size = mem.get_pod::<u32>(addr);
+    fn size(&self, addr: u32) -> Option<u32> {
+        self.live.get(&addr).and_then(|size| size.checked_sub(4))
+    }
 
-        let mut insert_index = 0;
+    fn free(&mut self, payload: u32) -> bool {
+        let Some(size) = self.live.remove(&payload) else {
+            log::warn!("ignoring free of address not allocated by this heap");
+            return false;
+        };
+        let Some(addr) = payload.checked_sub(4) else {
+            return false;
+        };
+
+        let mut insert_index = self.nodes.len();
         for (i, node) in self.nodes.iter().enumerate() {
-            if node.range().contains(&addr) {
-                // address is within already free block
-                log::warn!("ignoring double free");
-                return;
-            }
             if node.addr > addr {
                 insert_index = i;
                 break;
@@ -128,6 +124,7 @@ impl FreeList {
             let free = FreeNode { addr, size };
             self.nodes.insert(insert_index, free);
         }
+        true
     }
 }
 
@@ -138,8 +135,42 @@ struct FreeNode {
     size: u32,
 }
 
-impl FreeNode {
-    fn range(&self) -> std::ops::Range<u32> {
-        self.addr..self.addr + self.size
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exhaustion_and_invalid_pointers_fail_without_panicking() {
+        let bytes = vec![0; 128];
+        let mem = Mem::from_slice(&bytes);
+        let heap = Heap::new(16, 64);
+
+        let block = heap.alloc(mem, 56);
+        assert_eq!(block, 20);
+        assert_eq!(heap.size(mem, block), Some(56));
+        assert_eq!(heap.alloc(mem, 1), 0);
+        assert_eq!(heap.alloc(mem, u32::MAX), 0);
+        assert_eq!(heap.size(mem, 0), None);
+        assert!(!heap.free(mem, 0));
+        assert!(!heap.free(mem, block + 4));
+
+        assert!(heap.free(mem, block));
+        assert!(!heap.free(mem, block));
+        assert_eq!(heap.alloc(mem, 56), block);
+    }
+
+    #[test]
+    fn released_neighbors_coalesce_into_one_reusable_span() {
+        let bytes = vec![0; 128];
+        let mem = Mem::from_slice(&bytes);
+        let heap = Heap::new(16, 64);
+        let first = heap.alloc(mem, 8);
+        let second = heap.alloc(mem, 8);
+        let third = heap.alloc(mem, 8);
+
+        assert!(heap.free(mem, second));
+        assert!(heap.free(mem, third));
+        assert!(heap.free(mem, first));
+        assert_eq!(heap.alloc(mem, 56), first);
     }
 }

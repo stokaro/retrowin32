@@ -12,6 +12,10 @@ See [some demos](https://evmar.github.io/retrowin32/).
 **I have abandoned retrowin32 in favor of a new approach**.  See
 [my followup emulator Theseus](https://neugierig.org/software/blog/2026/04/theseus.html).
 
+The [hiewbie maintenance profile](NOTICE-HIEWBIE.md) is a deliberately restricted
+fork for running user-supplied legacy HEM modules. It does not resume the
+general Windows-emulator product or change the status of the upstream project.
+
 Can run a few programs, including console, win32 GUI, and DirectX. Likely will
 fail if given a program I haven't worked on yet.
 

@@ -13,7 +13,7 @@ const OP_TAB: [Option<OpImp>; 2553] = {
     let mut tab: [Option<OpImp>; 2553] = [None; 2553];
 
     use super::{
-        basic::*, bits::*, control::*, cpuid::*, flags::*, fpu::*, math::*, mmx::*, mov::*,
+        basic::*, bits::*, control::*, cpuid::*, flags::*, fpu::*, math::*, mmx::*, mov::*, sse::*,
         stack::*, string::*, test::*,
     };
 
@@ -110,9 +110,22 @@ const OP_TAB: [Option<OpImp>; 2553] = {
     tab[iced_x86::Code::Movzx_r32_rm8 as usize] = Some(movzx_r32_rm8);
     tab[iced_x86::Code::Movzx_r16_rm8 as usize] = Some(movzx_r16_rm8);
 
-    tab[iced_x86::Code::Cmovae_r32_rm32 as usize] = Some(cmovae_r32_rm32);
+    tab[iced_x86::Code::Cmovo_r32_rm32 as usize] = Some(cmovo_r32_rm32);
+    tab[iced_x86::Code::Cmovno_r32_rm32 as usize] = Some(cmovno_r32_rm32);
     tab[iced_x86::Code::Cmovb_r32_rm32 as usize] = Some(cmovb_r32_rm32);
+    tab[iced_x86::Code::Cmovae_r32_rm32 as usize] = Some(cmovae_r32_rm32);
+    tab[iced_x86::Code::Cmove_r32_rm32 as usize] = Some(cmove_r32_rm32);
     tab[iced_x86::Code::Cmovne_r32_rm32 as usize] = Some(cmovne_r32_rm32);
+    tab[iced_x86::Code::Cmovbe_r32_rm32 as usize] = Some(cmovbe_r32_rm32);
+    tab[iced_x86::Code::Cmova_r32_rm32 as usize] = Some(cmova_r32_rm32);
+    tab[iced_x86::Code::Cmovs_r32_rm32 as usize] = Some(cmovs_r32_rm32);
+    tab[iced_x86::Code::Cmovns_r32_rm32 as usize] = Some(cmovns_r32_rm32);
+    tab[iced_x86::Code::Cmovp_r32_rm32 as usize] = Some(cmovp_r32_rm32);
+    tab[iced_x86::Code::Cmovnp_r32_rm32 as usize] = Some(cmovnp_r32_rm32);
+    tab[iced_x86::Code::Cmovl_r32_rm32 as usize] = Some(cmovl_r32_rm32);
+    tab[iced_x86::Code::Cmovge_r32_rm32 as usize] = Some(cmovge_r32_rm32);
+    tab[iced_x86::Code::Cmovle_r32_rm32 as usize] = Some(cmovle_r32_rm32);
+    tab[iced_x86::Code::Cmovg_r32_rm32 as usize] = Some(cmovg_r32_rm32);
 
     tab[iced_x86::Code::Xchg_rm32_r32 as usize] = Some(xchg_rm32_r32);
     tab[iced_x86::Code::Xchg_r32_EAX as usize] = Some(xchg_rm32_r32);
@@ -343,8 +356,6 @@ const OP_TAB: [Option<OpImp>; 2553] = {
     tab[iced_x86::Code::Bsf_r32_rm32 as usize] = Some(bsf_r32_rm32);
     tab[iced_x86::Code::Bsr_r32_rm32 as usize] = Some(bsr_r32_rm32);
 
-    tab[iced_x86::Code::Cmove_r32_rm32 as usize] = Some(cmove_r32_rm32);
-
     tab[iced_x86::Code::Seta_rm8 as usize] = Some(seta_rm8);
     tab[iced_x86::Code::Setae_rm8 as usize] = Some(setae_rm8);
     tab[iced_x86::Code::Setb_rm8 as usize] = Some(setb_rm8);
@@ -356,6 +367,11 @@ const OP_TAB: [Option<OpImp>; 2553] = {
     tab[iced_x86::Code::Setne_rm8 as usize] = Some(setne_rm8);
     tab[iced_x86::Code::Setge_rm8 as usize] = Some(setge_rm8);
     tab[iced_x86::Code::Sets_rm8 as usize] = Some(sets_rm8);
+    tab[iced_x86::Code::Seto_rm8 as usize] = Some(seto_rm8);
+    tab[iced_x86::Code::Setno_rm8 as usize] = Some(setno_rm8);
+    tab[iced_x86::Code::Setns_rm8 as usize] = Some(setns_rm8);
+    tab[iced_x86::Code::Setp_rm8 as usize] = Some(setp_rm8);
+    tab[iced_x86::Code::Setnp_rm8 as usize] = Some(setnp_rm8);
 
     tab[iced_x86::Code::Finit as usize] = Some(finit);
     tab[iced_x86::Code::Fninit as usize] = Some(finit);
@@ -490,6 +506,33 @@ const OP_TAB: [Option<OpImp>; 2553] = {
 
     tab[iced_x86::Code::Por_mm_mmm64 as usize] = Some(por_mm_mmm64);
     tab[iced_x86::Code::Pxor_mm_mmm64 as usize] = Some(pxor_mm_mmm64);
+    tab[iced_x86::Code::Xorps_xmm_xmmm128 as usize] = Some(xorps_xmm_xmmm128);
+    tab[iced_x86::Code::Pxor_xmm_xmmm128 as usize] = Some(pxor_xmm_xmmm128);
+    tab[iced_x86::Code::Pcmpeqb_xmm_xmmm128 as usize] = Some(pcmpeqb_xmm_xmmm128);
+    tab[iced_x86::Code::Pand_xmm_xmmm128 as usize] = Some(pand_xmm_xmmm128);
+    tab[iced_x86::Code::Pandn_xmm_xmmm128 as usize] = Some(pandn_xmm_xmmm128);
+    tab[iced_x86::Code::Por_xmm_xmmm128 as usize] = Some(por_xmm_xmmm128);
+    tab[iced_x86::Code::Shufps_xmm_xmmm128_imm8 as usize] = Some(shufps_xmm_xmmm128_imm8);
+    tab[iced_x86::Code::Movaps_xmm_xmmm128 as usize] = Some(movaps_xmm_xmmm128);
+    tab[iced_x86::Code::Movaps_xmmm128_xmm as usize] = Some(movaps_xmmm128_xmm);
+    tab[iced_x86::Code::Movups_xmm_xmmm128 as usize] = Some(movups_xmm_xmmm128);
+    tab[iced_x86::Code::Movups_xmmm128_xmm as usize] = Some(movups_xmmm128_xmm);
+    tab[iced_x86::Code::Movdqa_xmm_xmmm128 as usize] = Some(movdqa_xmm_xmmm128);
+    tab[iced_x86::Code::Movdqa_xmmm128_xmm as usize] = Some(movdqa_xmmm128_xmm);
+    tab[iced_x86::Code::Movdqu_xmm_xmmm128 as usize] = Some(movdqu_xmm_xmmm128);
+    tab[iced_x86::Code::Movdqu_xmmm128_xmm as usize] = Some(movdqu_xmmm128_xmm);
+    tab[iced_x86::Code::Movd_xmm_rm32 as usize] = Some(movd_xmm_rm32);
+    tab[iced_x86::Code::Movd_rm32_xmm as usize] = Some(movd_rm32_xmm);
+    tab[iced_x86::Code::Pinsrw_xmm_r32m16_imm8 as usize] = Some(pinsrw_xmm_r32m16_imm8);
+    tab[iced_x86::Code::Movlpd_xmm_m64 as usize] = Some(movlpd_xmm_m64);
+    tab[iced_x86::Code::Movlpd_m64_xmm as usize] = Some(movlpd_m64_xmm);
+    tab[iced_x86::Code::Movlhps_xmm_xmm as usize] = Some(movlhps_xmm_xmm);
+    tab[iced_x86::Code::Movsd_xmm_xmmm64 as usize] = Some(movsd_xmm_xmmm64);
+    tab[iced_x86::Code::Movsd_xmmm64_xmm as usize] = Some(movsd_xmmm64_xmm);
+    tab[iced_x86::Code::Movss_xmm_xmmm32 as usize] = Some(movss_xmm_xmmm32);
+    tab[iced_x86::Code::Movss_xmmm32_xmm as usize] = Some(movss_xmmm32_xmm);
+    tab[iced_x86::Code::Movq_xmm_xmmm64 as usize] = Some(movq_xmm_xmmm64);
+    tab[iced_x86::Code::Movq_xmmm64_xmm as usize] = Some(movq_xmmm64_xmm);
     tab[iced_x86::Code::Movq_mm_mmm64 as usize] = Some(movq_mmm64_mmm64);
     tab[iced_x86::Code::Movq_mmm64_mm as usize] = Some(movq_mmm64_mmm64);
     tab[iced_x86::Code::Movd_mm_rm32 as usize] = Some(movd_mm_rm32);

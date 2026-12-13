@@ -37,6 +37,7 @@ pub fn HeapAlloc(
     let addr = heap.alloc(memory.mem(), dwBytes);
     if addr == 0 {
         log::warn!("HeapAlloc({hHeap:x}) failed");
+        return 0;
     }
     if flags.contains(HeapAllocFlags::HEAP_ZERO_MEMORY) {
         memory.mem().sub32_mut(addr, dwBytes).fill(0);
@@ -54,8 +55,11 @@ pub fn HeapFree(sys: &dyn System, hHeap: u32, dwFlags: u32, lpMem: u32) -> bool 
         log::warn!("HeapFree flags {dwFlags:x}");
     }
     let memory = sys.memory();
-    memory.heaps.get(&hHeap).unwrap().free(memory.mem(), lpMem);
-    true
+    let Some(heap) = memory.heaps.get(&hHeap) else {
+        log::error!("HeapFree({hHeap:x}): no such heap");
+        return false;
+    };
+    heap.free(memory.mem(), lpMem)
 }
 
 #[win32_derive::dllexport]
@@ -71,7 +75,7 @@ pub fn HeapSize(sys: &dyn System, hHeap: u32, dwFlags: u32, lpMem: u32) -> u32 {
         }
         Some(heap) => heap,
     };
-    heap.size(memory.mem(), lpMem)
+    heap.size(memory.mem(), lpMem).unwrap_or(u32::MAX)
 }
 
 #[win32_derive::dllexport]
@@ -99,11 +103,19 @@ pub fn HeapReAlloc(sys: &dyn System, hHeap: u32, dwFlags: u32, lpMem: u32, dwByt
         Some(heap) => heap,
     };
     let mem = memory.mem();
-    let old_size = heap.size(mem, lpMem);
+    let Some(old_size) = heap.size(mem, lpMem) else {
+        log::warn!("HeapReAlloc({hHeap:x}): address {lpMem:x} is not allocated");
+        return 0;
+    };
     let new_addr = heap.alloc(mem, dwBytes);
+    if new_addr == 0 {
+        log::warn!("HeapReAlloc({hHeap:x}) failed");
+        return 0;
+    }
     let copy_size = old_size.min(dwBytes);
     mem.copy(lpMem, new_addr, copy_size);
-    heap.free(mem, lpMem);
+    let freed = heap.free(mem, lpMem);
+    debug_assert!(freed, "validated source allocation must remain live");
     new_addr
 }
 
@@ -285,6 +297,9 @@ fn alloc(sys: &mut dyn System, uFlags: GMEM, dwBytes: u32) -> u32 {
     // We ignore GMEM::MOVEABLE; see comments on HGLOBAL.
     let memory = sys.memory_mut();
     let addr = memory.process_heap.alloc(memory.imp.mem(), dwBytes);
+    if addr == 0 {
+        return 0;
+    }
     if uFlags.contains(GMEM::ZEROINIT) {
         memory.mem().sub32_mut(addr, dwBytes).fill(0);
     }
@@ -349,8 +364,11 @@ pub fn GlobalUnlock(sys: &dyn System, hMem: HGLOBAL) -> bool {
 
 fn free(sys: &dyn System, hMem: u32) -> u32 {
     let memory = sys.memory();
-    memory.process_heap.free(memory.mem(), hMem);
-    return 0; // success
+    if memory.process_heap.free(memory.mem(), hMem) {
+        0
+    } else {
+        hMem
+    }
 }
 
 #[win32_derive::dllexport]
@@ -361,7 +379,7 @@ pub fn GlobalFree(sys: &dyn System, hMem: u32) -> u32 {
 #[win32_derive::dllexport]
 pub fn GlobalSize(sys: &dyn System, hMem: u32) -> u32 {
     let memory = sys.memory();
-    memory.process_heap.size(memory.mem(), hMem)
+    memory.process_heap.size(memory.mem(), hMem).unwrap_or(0)
 }
 
 #[win32_derive::dllexport]

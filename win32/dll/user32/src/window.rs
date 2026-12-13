@@ -850,9 +850,6 @@ pub async fn DefWindowProcW(
 fn window_rect(rect: &mut RECT, style: WS, menu: bool) {
     const CAPTION: i32 = 19;
     rect.top = rect.top - CAPTION;
-    rect.left = rect.left;
-    rect.right = rect.right;
-    rect.bottom = rect.bottom;
     if menu {
         rect.top -= 19;
     }

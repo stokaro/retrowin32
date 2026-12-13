@@ -218,10 +218,28 @@ async fn load_imports(sys: &mut dyn System, base: u32, imports_addr: &pe::IMAGE_
 /// TODO: any direct user of this misses out on the aliasing performed in resolve_dll.
 pub fn normalize_module_name(name: &str) -> String {
     let mut name = name.to_ascii_lowercase();
-    if !name.ends_with(".dll") && !name.ends_with(".exe") && !name.ends_with(".") {
+    if !name.ends_with(".dll")
+        && !name.ends_with(".exe")
+        && !name.ends_with(".hem")
+        && !name.ends_with(".")
+    {
         name.push_str(".dll");
     }
     name
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_module_name;
+
+    #[test]
+    fn preserves_legacy_hem_extension() {
+        assert_eq!(
+            normalize_module_name("PeEntryPointHere.hem"),
+            "peentrypointhere.hem"
+        );
+        assert_eq!(normalize_module_name("KERNEL32"), "kernel32.dll");
+    }
 }
 
 fn apply_relocs(file: &pe::File, memory: &mut Memory, base: u32) {
@@ -291,6 +309,7 @@ fn load_one_module(
     Ok(Module {
         name: module_name,
         image_base: base,
+        image_size: file.opt_header.SizeOfImage,
         exports,
         dynamic_imports: Default::default(),
         resources,
@@ -352,6 +371,8 @@ pub async fn start_exe(
     let path = WindowsPath::new(&exe_name);
     let buf = read_file(sys.host(), path)?; // TODO: .await
     let file = pe::File::parse(&buf)?;
+    pe::validate_image_for_loading(&file, &buf)
+        .map_err(|error| anyhow::anyhow!("invalid external PE image: {error}"))?;
 
     // We need a current thread to load the exe, because we may need to
     // call DllMain()s on dependent DLLs.  But we only have the stack size
@@ -382,6 +403,9 @@ pub struct Module {
 
     /// Address where the module was loaded.
     pub image_base: u32,
+
+    /// Mapped size of the PE image.
+    pub image_size: u32,
 
     pub resources: Option<pe::IMAGE_DATA_DIRECTORY>,
 
@@ -480,6 +504,8 @@ pub async fn load_dll(sys: &mut dyn System, name: &str) -> anyhow::Result<HMODUL
         DLLResolution::External(filename) => {
             let buf = find_dll(sys, &filename)?;
             let file = pe::File::parse(&buf)?;
+            pe::validate_image_for_loading(&file, &buf)
+                .map_err(|error| anyhow::anyhow!("invalid external PE image: {error}"))?;
             load_module(sys, filename.to_owned(), &buf, &file, Some(None)).await
         }
     }
@@ -502,13 +528,27 @@ fn register_builtin_shims(sys: &mut dyn System, shims: &'static [Shim], hmodule:
 }
 
 pub fn get_symbol(sys: &dyn System, dll: &str, name: &str) -> u32 {
+    find_symbol(sys, dll, name).unwrap()
+}
+
+pub fn find_symbol(sys: &dyn System, dll: &str, name: &str) -> Option<u32> {
     let state = get_state(sys);
     let res = sys.resolve_dll(dll);
     let dll_name = res.name();
 
-    let module = state.modules.values().find(|m| m.name == dll_name).unwrap();
+    let module = state.modules.values().find(|m| m.name == dll_name)?;
     module
         .exports
         .resolve(&pe::ImportSymbol::Name(name.as_bytes()))
-        .unwrap()
+}
+
+pub fn find_module_range(sys: &dyn System, dll: &str) -> Option<std::ops::Range<u32>> {
+    let state = get_state(sys);
+    let resolution = sys.resolve_dll(dll);
+    let dll_name = resolution.name();
+    let module = state
+        .modules
+        .values()
+        .find(|module| module.name == dll_name)?;
+    Some(module.image_base..module.image_base.checked_add(module.image_size)?)
 }

@@ -22,7 +22,9 @@ pub fn GetACP(sys: &dyn System) -> u32 {
 
 #[win32_derive::dllexport]
 pub fn GetOEMCP(sys: &dyn System) -> u32 {
-    todo!()
+    // The portable host currently exposes one deterministic single-byte code
+    // page for both ANSI and OEM conversions.
+    CP::WINDOWS_1252 as u32
 }
 
 #[win32_derive::dllexport]
@@ -59,12 +61,12 @@ pub fn MultiByteToWideChar(
     cbMultiByte: i32,
     mut lpWideCharStr: Option<ArrayOut<u16>>,
 ) -> u32 {
-    match CodePage {
-        Err(value) => unimplemented!("MultiByteToWideChar code page {value}"),
-        _ => {} // treat all others as ansi for now
-    }
-    // TODO: obey dwFlags
-    dwFlags.unwrap();
+    let Ok(code_page) = CodePage else {
+        return 0;
+    };
+    let Ok(flags) = dwFlags else {
+        return 0;
+    };
 
     let src_addr = lpMultiByteStr;
     let src_len = match cbMultiByte {
@@ -80,20 +82,32 @@ pub fn MultiByteToWideChar(
         }
     }
 
-    // TODO: reuse the conversion in winapi/string.rs.
+    let source = sys.mem().sub32(src_addr, src_len);
+    let converted = match code_page {
+        CP::UTF8 => match std::str::from_utf8(source) {
+            Ok(text) => text.encode_utf16().collect::<Vec<_>>(),
+            Err(_) if flags.contains(MB::ERR_INVALID_CHARS) => return 0,
+            Err(_) => String::from_utf8_lossy(source)
+                .encode_utf16()
+                .collect::<Vec<_>>(),
+        },
+        CP::ACP | CP::OEMCP | CP::WINDOWS_1252 => source
+            .iter()
+            .copied()
+            .map(decode_windows_1252)
+            .collect::<Vec<_>>(),
+    };
+    let Ok(required) = u32::try_from(converted.len()) else {
+        return 0;
+    };
     match dst {
-        None => src_len,
+        None => required,
+        Some(dst) if dst.len() < converted.len() => 0,
         Some(dst) => {
-            let src = sys.mem().sub32(src_addr, src_len);
-            let mut len = 0;
-            for &c in src {
-                if c > 0x7f {
-                    unimplemented!("unicode");
-                }
-                dst.put_pod(len, c as u16);
-                len += 1;
+            for (index, value) in converted.into_iter().enumerate() {
+                dst.put_pod(index as u32, value);
             }
-            len
+            required
         }
     }
 }
@@ -114,6 +128,89 @@ fn strlen16(buf: &[u8]) -> usize {
     buf.into_iter_pod::<u16>().position(|c| c == 0).unwrap()
 }
 
+fn decode_windows_1252(byte: u8) -> u16 {
+    match byte {
+        0x80 => 0x20AC,
+        0x82 => 0x201A,
+        0x83 => 0x0192,
+        0x84 => 0x201E,
+        0x85 => 0x2026,
+        0x86 => 0x2020,
+        0x87 => 0x2021,
+        0x88 => 0x02C6,
+        0x89 => 0x2030,
+        0x8A => 0x0160,
+        0x8B => 0x2039,
+        0x8C => 0x0152,
+        0x8E => 0x017D,
+        0x91 => 0x2018,
+        0x92 => 0x2019,
+        0x93 => 0x201C,
+        0x94 => 0x201D,
+        0x95 => 0x2022,
+        0x96 => 0x2013,
+        0x97 => 0x2014,
+        0x98 => 0x02DC,
+        0x99 => 0x2122,
+        0x9A => 0x0161,
+        0x9B => 0x203A,
+        0x9C => 0x0153,
+        0x9E => 0x017E,
+        0x9F => 0x0178,
+        _ => u16::from(byte),
+    }
+}
+
+fn encode_windows_1252(code_unit: u16) -> Option<u8> {
+    Some(match code_unit {
+        0x0000..=0x007F | 0x0081 | 0x008D | 0x008F | 0x0090 | 0x009D | 0x00A0..=0x00FF => {
+            code_unit as u8
+        }
+        0x20AC => 0x80,
+        0x201A => 0x82,
+        0x0192 => 0x83,
+        0x201E => 0x84,
+        0x2026 => 0x85,
+        0x2020 => 0x86,
+        0x2021 => 0x87,
+        0x02C6 => 0x88,
+        0x2030 => 0x89,
+        0x0160 => 0x8A,
+        0x2039 => 0x8B,
+        0x0152 => 0x8C,
+        0x017D => 0x8E,
+        0x2018 => 0x91,
+        0x2019 => 0x92,
+        0x201C => 0x93,
+        0x201D => 0x94,
+        0x2022 => 0x95,
+        0x2013 => 0x96,
+        0x2014 => 0x97,
+        0x02DC => 0x98,
+        0x2122 => 0x99,
+        0x0161 => 0x9A,
+        0x203A => 0x9B,
+        0x0153 => 0x9C,
+        0x017E => 0x9E,
+        0x0178 => 0x9F,
+        _ => return None,
+    })
+}
+
+fn encode_utf16_as_utf8(source: &[u16], strict: bool) -> Option<Vec<u8>> {
+    let mut output = Vec::new();
+    for decoded in char::decode_utf16(source.iter().copied()) {
+        let character = match decoded {
+            Ok(character) => character,
+            Err(_) if strict => return None,
+            Err(_) => char::REPLACEMENT_CHARACTER,
+        };
+        let mut encoded = [0; 4];
+        output.extend_from_slice(character.encode_utf8(&mut encoded).as_bytes());
+    }
+    Some(output)
+}
+
 #[win32_derive::dllexport]
 pub fn WideCharToMultiByte(
     sys: &dyn System,
@@ -126,41 +223,87 @@ pub fn WideCharToMultiByte(
     lpDefaultChar: Option<&mut u32>,
     lpUsedDefaultChar: Option<&mut u32>,
 ) -> u32 {
-    match CodePage {
-        Err(value) => unimplemented!("WideCharToMultiByte code page {value}"),
-        _ => {} // treat all others as ansi for now
-    }
-    dwFlags.unwrap();
+    let Ok(code_page) = CodePage else {
+        return 0;
+    };
+    let Ok(flags) = dwFlags else {
+        return 0;
+    };
 
     let src = {
         let len = match cchWideChar {
-            0 => todo!(),
+            0 => return 0,
             -1 => strlen16(sys.mem().slice(lpWideCharStr..)) + 1, // include nul
             len => len as usize,
         };
         sys.mem().sub32(lpWideCharStr, len as u32 * 2)
     };
 
-    let dst = if cbMultiByte > 0 {
-        sys.mem().sub32_mut(lpMultiByteStr, cbMultiByte as u32)
-    } else {
-        &mut []
+    let source = src.into_iter_pod::<u16>().collect::<Vec<_>>();
+    let default = lpDefaultChar.map(|value| *value as u8).unwrap_or(b'?');
+    let mut used_default = false;
+    let converted = match code_page {
+        CP::UTF8 => match encode_utf16_as_utf8(&source, flags.contains(WC::ERR_INVALID_CHARS)) {
+            Some(output) => output,
+            None => return 0,
+        },
+        CP::ACP | CP::OEMCP | CP::WINDOWS_1252 => source
+            .iter()
+            .map(|&code_unit| match encode_windows_1252(code_unit) {
+                Some(byte) => byte,
+                None => {
+                    used_default = true;
+                    default
+                }
+            })
+            .collect(),
     };
-
-    for (i, c) in src.into_iter_pod::<u16>().enumerate() {
-        if c > 0x7f {
-            unimplemented!("unicode");
+    let Ok(required) = u32::try_from(converted.len()) else {
+        return 0;
+    };
+    if cbMultiByte > 0 {
+        let Ok(capacity) = usize::try_from(cbMultiByte) else {
+            return 0;
+        };
+        if capacity < converted.len() {
+            return 0;
         }
-        if i < dst.len() {
-            dst[i] = c as u8;
-        }
+        sys.mem()
+            .sub32_mut(lpMultiByteStr, required)
+            .copy_from_slice(&converted);
     }
 
     if let Some(used) = lpUsedDefaultChar {
-        *used = 0;
+        *used = u32::from(used_default);
     }
 
-    src.len() as u32 / 2
+    required
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_1252_round_trips_every_byte() {
+        for byte in u8::MIN..=u8::MAX {
+            let code_unit = decode_windows_1252(byte);
+            assert_eq!(encode_windows_1252(code_unit), Some(byte));
+        }
+    }
+
+    #[test]
+    fn utf16_to_utf8_supports_surrogate_pairs_and_strict_errors() {
+        assert_eq!(
+            encode_utf16_as_utf8(&[0x0041, 0xD83D, 0xDE42], true),
+            Some("A🙂".as_bytes().to_vec())
+        );
+        assert_eq!(encode_utf16_as_utf8(&[0xD800], true), None);
+        assert_eq!(
+            encode_utf16_as_utf8(&[0xD800], false),
+            Some("�".as_bytes().to_vec())
+        );
+    }
 }
 
 #[win32_derive::dllexport]

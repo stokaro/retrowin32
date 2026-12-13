@@ -1,0 +1,871 @@
+use super::helpers::x86_addr;
+use crate::x86::CPU;
+use iced_x86::{Instruction, OpKind};
+use memory::{Extensions, ExtensionsMut, Mem};
+
+fn op1_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) -> Option<u128> {
+    match instruction.op1_kind() {
+        OpKind::Register => Some(cpu.regs.get128(instruction.op1_register())),
+        OpKind::Memory => {
+            let address = x86_addr(cpu, instruction);
+            if address.checked_add(16).is_none_or(|end| end > mem.len()) {
+                cpu.err(format!("oob at {address:x}+10"));
+                return None;
+            }
+            Some(u128::from_le_bytes(
+                mem.sub32(address, 16)
+                    .try_into()
+                    .expect("a 128-bit memory operand has 16 bytes"),
+            ))
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn aligned_memory_address(cpu: &mut CPU, instruction: &Instruction) -> Option<u32> {
+    let address = x86_addr(cpu, instruction);
+    if address % 16 != 0 {
+        cpu.err(format!("unaligned 128-bit operand at {address:x}"));
+        return None;
+    }
+    Some(address)
+}
+
+/// `xorps`: bitwise exclusive OR of two packed 128-bit operands.
+pub fn xorps_xmm_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let Some(source) = op1_xmmm128(cpu, mem, instruction) else {
+        return;
+    };
+    let destination = instruction.op0_register();
+    cpu.regs
+        .set128(destination, cpu.regs.get128(destination) ^ source);
+}
+
+/// `pxor xmm,xmm/m128`: bitwise exclusive OR of two packed integer operands.
+pub fn pxor_xmm_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    xorps_xmm_xmmm128(cpu, mem, instruction);
+}
+
+/// `pcmpeqb xmm,xmm/m128`: compare sixteen packed bytes for equality.
+pub fn pcmpeqb_xmm_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let Some(source) = op1_xmmm128(cpu, mem, instruction) else {
+        return;
+    };
+    let destination = instruction.op0_register();
+    let destination_bytes = cpu.regs.get128(destination).to_le_bytes();
+    let source_bytes = source.to_le_bytes();
+    let mut result = [0_u8; 16];
+    for (result, (left, right)) in result
+        .iter_mut()
+        .zip(destination_bytes.into_iter().zip(source_bytes))
+    {
+        *result = if left == right { u8::MAX } else { 0 };
+    }
+    cpu.regs.set128(destination, u128::from_le_bytes(result));
+}
+
+/// `pand xmm,xmm/m128`: bitwise AND of two packed integer operands.
+pub fn pand_xmm_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let Some(source) = op1_xmmm128(cpu, mem, instruction) else {
+        return;
+    };
+    let destination = instruction.op0_register();
+    cpu.regs
+        .set128(destination, cpu.regs.get128(destination) & source);
+}
+
+/// `pandn xmm,xmm/m128`: invert the destination, then AND it with the source.
+pub fn pandn_xmm_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let Some(source) = op1_xmmm128(cpu, mem, instruction) else {
+        return;
+    };
+    let destination = instruction.op0_register();
+    cpu.regs
+        .set128(destination, !cpu.regs.get128(destination) & source);
+}
+
+/// `por xmm,xmm/m128`: bitwise OR of two packed integer operands.
+pub fn por_xmm_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let Some(source) = op1_xmmm128(cpu, mem, instruction) else {
+        return;
+    };
+    let destination = instruction.op0_register();
+    cpu.regs
+        .set128(destination, cpu.regs.get128(destination) | source);
+}
+
+/// `shufps xmm,xmm/m128,imm8`: select two source lanes from each operand.
+pub fn shufps_xmm_xmmm128_imm8(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let Some(source) = op1_xmmm128(cpu, mem, instruction) else {
+        return;
+    };
+    let destination = instruction.op0_register();
+    let destination_value = cpu.regs.get128(destination);
+    let control = instruction.immediate8();
+    let operands = [destination_value, destination_value, source, source];
+    let mut result = 0_u128;
+    for (lane, operand) in operands.into_iter().enumerate() {
+        let selection = usize::from((control >> (lane * 2)) & 3);
+        let value = (operand >> (selection * 32)) & u128::from(u32::MAX);
+        result |= value << (lane * 32);
+    }
+    cpu.regs.set128(destination, result);
+}
+
+/// `movaps xmm,xmm/m128`: copy four packed single-precision values.
+///
+/// Unlike `movups`, a memory operand must be aligned on a 16-byte boundary.
+pub fn movaps_xmm_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let source = match instruction.op1_kind() {
+        OpKind::Register => cpu.regs.get128(instruction.op1_register()),
+        OpKind::Memory => {
+            let Some(address) = aligned_memory_address(cpu, instruction) else {
+                return;
+            };
+            if address.checked_add(16).is_none_or(|end| end > mem.len()) {
+                cpu.err(format!("oob at {address:x}+10"));
+                return;
+            }
+            u128::from_le_bytes(
+                mem.sub32(address, 16)
+                    .try_into()
+                    .expect("a 128-bit memory operand has 16 bytes"),
+            )
+        }
+        _ => unreachable!(),
+    };
+    cpu.regs.set128(instruction.op0_register(), source);
+}
+
+/// `movaps xmm/m128,xmm`: copy four packed single-precision values.
+///
+/// Unlike `movups`, a memory operand must be aligned on a 16-byte boundary.
+pub fn movaps_xmmm128_xmm(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let source = cpu.regs.get128(instruction.op1_register());
+    match instruction.op0_kind() {
+        OpKind::Register => cpu.regs.set128(instruction.op0_register(), source),
+        OpKind::Memory => {
+            let Some(address) = aligned_memory_address(cpu, instruction) else {
+                return;
+            };
+            if address.checked_add(16).is_none_or(|end| end > mem.len()) {
+                cpu.err(format!("oob at {address:x}+10"));
+                return;
+            }
+            mem.sub32_mut(address, 16)
+                .copy_from_slice(&source.to_le_bytes());
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// `movups xmm,xmm/m128`: copy four packed single-precision values.
+///
+/// Memory operands may start at any byte boundary.
+pub fn movups_xmm_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let Some(source) = op1_xmmm128(cpu, mem, instruction) else {
+        return;
+    };
+    cpu.regs.set128(instruction.op0_register(), source);
+}
+
+/// `movups xmm/m128,xmm`: copy four packed single-precision values.
+///
+/// Memory operands may start at any byte boundary.
+pub fn movups_xmmm128_xmm(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let source = cpu.regs.get128(instruction.op1_register());
+    match instruction.op0_kind() {
+        OpKind::Register => cpu.regs.set128(instruction.op0_register(), source),
+        OpKind::Memory => {
+            let address = x86_addr(cpu, instruction);
+            if address.checked_add(16).is_none_or(|end| end > mem.len()) {
+                cpu.err(format!("oob at {address:x}+10"));
+                return;
+            }
+            mem.sub32_mut(address, 16)
+                .copy_from_slice(&source.to_le_bytes());
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// `movdqa xmm,xmm/m128`: copy one aligned 128-bit integer operand.
+pub fn movdqa_xmm_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    movaps_xmm_xmmm128(cpu, mem, instruction);
+}
+
+/// `movdqa xmm/m128,xmm`: store one aligned 128-bit integer operand.
+pub fn movdqa_xmmm128_xmm(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    movaps_xmmm128_xmm(cpu, mem, instruction);
+}
+
+/// `movdqu xmm,xmm/m128`: copy one unaligned 128-bit integer operand.
+pub fn movdqu_xmm_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    movups_xmm_xmmm128(cpu, mem, instruction);
+}
+
+/// `movdqu xmm/m128,xmm`: store one unaligned 128-bit integer operand.
+pub fn movdqu_xmmm128_xmm(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    movups_xmmm128_xmm(cpu, mem, instruction);
+}
+
+/// `movd xmm,r/m32`: copy a doubleword and clear the upper 96 bits.
+pub fn movd_xmm_rm32(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let source = match instruction.op1_kind() {
+        OpKind::Register => cpu.regs.get32(instruction.op1_register()),
+        OpKind::Memory => {
+            let address = x86_addr(cpu, instruction);
+            if address.checked_add(4).is_none_or(|end| end > mem.len()) {
+                cpu.err(format!("oob at {address:x}+4"));
+                return;
+            }
+            mem.get_pod::<u32>(address)
+        }
+        _ => unreachable!(),
+    };
+    cpu.regs
+        .set128(instruction.op0_register(), u128::from(source));
+}
+
+/// `movd r/m32,xmm`: copy the low doubleword of an XMM register.
+pub fn movd_rm32_xmm(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let source = cpu.regs.get128(instruction.op1_register()) as u32;
+    match instruction.op0_kind() {
+        OpKind::Register => cpu.regs.set32(instruction.op0_register(), source),
+        OpKind::Memory => {
+            let address = x86_addr(cpu, instruction);
+            if address.checked_add(4).is_none_or(|end| end > mem.len()) {
+                cpu.err(format!("oob at {address:x}+4"));
+                return;
+            }
+            mem.put_pod::<u32>(address, source);
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// `pinsrw xmm,r32/m16,imm8`: insert a 16-bit value into one of eight words.
+pub fn pinsrw_xmm_r32m16_imm8(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let source = match instruction.op1_kind() {
+        OpKind::Register => cpu.regs.get32(instruction.op1_register()) as u16,
+        OpKind::Memory => {
+            let address = x86_addr(cpu, instruction);
+            if address.checked_add(2).is_none_or(|end| end > mem.len()) {
+                cpu.err(format!("oob at {address:x}+2"));
+                return;
+            }
+            mem.get_pod::<u16>(address)
+        }
+        _ => unreachable!(),
+    };
+    let destination = instruction.op0_register();
+    let shift = u32::from(instruction.immediate8() & 7) * 16;
+    let mask = !(u128::from(u16::MAX) << shift);
+    let value = (cpu.regs.get128(destination) & mask) | (u128::from(source) << shift);
+    cpu.regs.set128(destination, value);
+}
+
+/// `movlpd xmm,m64`: replace the low 64 bits of an XMM register from memory.
+pub fn movlpd_xmm_m64(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let address = x86_addr(cpu, instruction);
+    if mem.is_oob::<u64>(address) {
+        cpu.err(format!("oob at {address:x}+8"));
+        return;
+    }
+    let register = instruction.op0_register();
+    let high = cpu.regs.get128(register) & (u128::from(u64::MAX) << 64);
+    cpu.regs
+        .set128(register, high | u128::from(mem.get_pod::<u64>(address)));
+}
+
+/// `movlpd m64,xmm`: store the low 64 bits of an XMM register to memory.
+pub fn movlpd_m64_xmm(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let address = x86_addr(cpu, instruction);
+    if mem.is_oob::<u64>(address) {
+        cpu.err(format!("oob at {address:x}+8"));
+        return;
+    }
+    mem.put_pod::<u64>(address, cpu.regs.get128(instruction.op1_register()) as u64);
+}
+
+/// `movlhps xmm,xmm`: copy the low 64 source bits into the high destination half.
+pub fn movlhps_xmm_xmm(cpu: &mut CPU, _mem: Mem, instruction: &Instruction) {
+    let destination = instruction.op0_register();
+    let low = cpu.regs.get128(destination) & u128::from(u64::MAX);
+    let high = (cpu.regs.get128(instruction.op1_register()) & u128::from(u64::MAX)) << 64;
+    cpu.regs.set128(destination, high | low);
+}
+
+/// `movsd xmm,xmm/m64`: copy one scalar double into the low 64 bits.
+pub fn movsd_xmm_xmmm64(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let destination = instruction.op0_register();
+    let (source, high) = match instruction.op1_kind() {
+        OpKind::Register => (
+            cpu.regs.get128(instruction.op1_register()) as u64,
+            cpu.regs.get128(destination) & (u128::from(u64::MAX) << 64),
+        ),
+        OpKind::Memory => {
+            let address = x86_addr(cpu, instruction);
+            if mem.is_oob::<u64>(address) {
+                cpu.err(format!("oob at {address:x}+8"));
+                return;
+            }
+            (mem.get_pod::<u64>(address), 0)
+        }
+        _ => unreachable!(),
+    };
+    cpu.regs.set128(destination, high | u128::from(source));
+}
+
+/// `movsd xmm/m64,xmm`: copy the low 64 bits to a register or memory.
+pub fn movsd_xmmm64_xmm(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let source = cpu.regs.get128(instruction.op1_register()) as u64;
+    match instruction.op0_kind() {
+        OpKind::Register => {
+            let destination = instruction.op0_register();
+            let high = cpu.regs.get128(destination) & (u128::from(u64::MAX) << 64);
+            cpu.regs.set128(destination, high | u128::from(source));
+        }
+        OpKind::Memory => {
+            let address = x86_addr(cpu, instruction);
+            if mem.is_oob::<u64>(address) {
+                cpu.err(format!("oob at {address:x}+8"));
+                return;
+            }
+            mem.put_pod::<u64>(address, source);
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// `movss xmm,xmm/m32`: copy one scalar single into the low 32 bits.
+pub fn movss_xmm_xmmm32(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let destination = instruction.op0_register();
+    let (source, high) = match instruction.op1_kind() {
+        OpKind::Register => (
+            cpu.regs.get128(instruction.op1_register()) as u32,
+            cpu.regs.get128(destination) & (u128::MAX << 32),
+        ),
+        OpKind::Memory => {
+            let address = x86_addr(cpu, instruction);
+            if mem.is_oob::<u32>(address) {
+                cpu.err(format!("oob at {address:x}+4"));
+                return;
+            }
+            (mem.get_pod::<u32>(address), 0)
+        }
+        _ => unreachable!(),
+    };
+    cpu.regs.set128(destination, high | u128::from(source));
+}
+
+/// `movss xmm/m32,xmm`: copy the low scalar single to a register or memory.
+pub fn movss_xmmm32_xmm(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let source = cpu.regs.get128(instruction.op1_register()) as u32;
+    match instruction.op0_kind() {
+        OpKind::Register => {
+            let destination = instruction.op0_register();
+            let high = cpu.regs.get128(destination) & (u128::MAX << 32);
+            cpu.regs.set128(destination, high | u128::from(source));
+        }
+        OpKind::Memory => {
+            let address = x86_addr(cpu, instruction);
+            if mem.is_oob::<u32>(address) {
+                cpu.err(format!("oob at {address:x}+4"));
+                return;
+            }
+            mem.put_pod::<u32>(address, source);
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// `movq xmm,xmm/m64`: copy one 64-bit integer and clear the upper half.
+pub fn movq_xmm_xmmm64(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let source = match instruction.op1_kind() {
+        OpKind::Register => cpu.regs.get128(instruction.op1_register()) as u64,
+        OpKind::Memory => {
+            let address = x86_addr(cpu, instruction);
+            if mem.is_oob::<u64>(address) {
+                cpu.err(format!("oob at {address:x}+8"));
+                return;
+            }
+            mem.get_pod::<u64>(address)
+        }
+        _ => unreachable!(),
+    };
+    cpu.regs
+        .set128(instruction.op0_register(), u128::from(source));
+}
+
+/// `movq xmm/m64,xmm`: copy the low 64-bit integer operand.
+pub fn movq_xmmm64_xmm(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let source = cpu.regs.get128(instruction.op1_register()) as u64;
+    match instruction.op0_kind() {
+        OpKind::Register => cpu
+            .regs
+            .set128(instruction.op0_register(), u128::from(source)),
+        OpKind::Memory => {
+            let address = x86_addr(cpu, instruction);
+            if mem.is_oob::<u64>(address) {
+                cpu.err(format!("oob at {address:x}+8"));
+                return;
+            }
+            mem.put_pod::<u64>(address, source);
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced_x86::{Decoder, DecoderOptions, Register};
+
+    #[test]
+    fn xorps_can_zero_an_xmm_register() {
+        let bytes = [0x0F, 0x57, 0xC0]; // xorps xmm0,xmm0
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs
+            .set128(Register::XMM0, 0xFEDC_BA98_7654_3210_0123_4567_89AB_CDEF);
+
+        xorps_xmm_xmmm128(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(cpu.regs.get128(Register::XMM0), 0);
+    }
+
+    #[test]
+    fn xorps_reads_a_128_bit_memory_operand() {
+        let mut bytes = vec![0; 32];
+        bytes[..7].copy_from_slice(&[0x0F, 0x57, 0x05, 0x10, 0, 0, 0]);
+        bytes[16..].copy_from_slice(&0xFEDC_BA98_7654_3210_0123_4567_89AB_CDEF_u128.to_le_bytes());
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs.set128(Register::XMM0, u128::MAX);
+
+        xorps_xmm_xmmm128(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(
+            cpu.regs.get128(Register::XMM0),
+            0x0123_4567_89AB_CDEF_FEDC_BA98_7654_3210
+        );
+    }
+
+    #[test]
+    fn pxor_can_zero_an_xmm_register() {
+        let bytes = [0x66, 0x0F, 0xEF, 0xC0]; // pxor xmm0,xmm0
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs
+            .set128(Register::XMM0, 0xFEDC_BA98_7654_3210_0123_4567_89AB_CDEF);
+
+        pxor_xmm_xmmm128(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(cpu.regs.get128(Register::XMM0), 0);
+    }
+
+    #[test]
+    fn pcmpeqb_compares_each_packed_byte() {
+        let bytes = [0x66, 0x0F, 0x74, 0xD8]; // pcmpeqb xmm3,xmm0
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs.set128(
+            Register::XMM3,
+            u128::from_le_bytes([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]),
+        );
+        cpu.regs.set128(
+            Register::XMM0,
+            u128::from_le_bytes([0, 9, 2, 9, 4, 9, 6, 9, 8, 9, 10, 9, 12, 9, 14, 9]),
+        );
+
+        pcmpeqb_xmm_xmmm128(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(
+            cpu.regs.get128(Register::XMM3).to_le_bytes(),
+            [
+                255, 0, 255, 0, 255, 0, 255, 0, 255, 255, 255, 0, 255, 0, 255, 0
+            ]
+        );
+    }
+
+    #[test]
+    fn pand_masks_an_xmm_register() {
+        let bytes = [0x66, 0x0F, 0xDB, 0xD9]; // pand xmm3,xmm1
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs
+            .set128(Register::XMM3, 0xFFFF_0000_FFFF_0000_FFFF_0000_FFFF_0000);
+        cpu.regs
+            .set128(Register::XMM1, 0xFFFF_FFFF_0000_0000_FFFF_FFFF_0000_0000);
+
+        pand_xmm_xmmm128(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(
+            cpu.regs.get128(Register::XMM3),
+            0xFFFF_0000_0000_0000_FFFF_0000_0000_0000
+        );
+    }
+
+    #[test]
+    fn pandn_inverts_then_masks_an_xmm_register() {
+        let bytes = [0x66, 0x0F, 0xDF, 0xE2]; // pandn xmm4,xmm2
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs
+            .set128(Register::XMM4, 0xFFFF_0000_FFFF_0000_FFFF_0000_FFFF_0000);
+        cpu.regs
+            .set128(Register::XMM2, 0xFFFF_FFFF_0000_0000_FFFF_FFFF_0000_0000);
+
+        pandn_xmm_xmmm128(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(
+            cpu.regs.get128(Register::XMM4),
+            0x0000_FFFF_0000_0000_0000_FFFF_0000_0000
+        );
+    }
+
+    #[test]
+    fn por_combines_two_xmm_registers() {
+        let bytes = [0x66, 0x0F, 0xEB, 0xDC]; // por xmm3,xmm4
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs
+            .set128(Register::XMM3, 0xFFFF_0000_FFFF_0000_FFFF_0000_FFFF_0000);
+        cpu.regs
+            .set128(Register::XMM4, 0xFFFF_FFFF_0000_0000_FFFF_FFFF_0000_0000);
+
+        por_xmm_xmmm128(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(
+            cpu.regs.get128(Register::XMM3),
+            0xFFFF_FFFF_FFFF_0000_FFFF_FFFF_FFFF_0000
+        );
+    }
+
+    #[test]
+    fn shufps_selects_two_lanes_from_each_operand() {
+        let bytes = [0x0F, 0xC6, 0xE9, 0x28]; // shufps xmm5,xmm1,28h
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs
+            .set128(Register::XMM5, 0xD3D3_D3D3_D2D2_D2D2_D1D1_D1D1_D0D0_D0D0);
+        cpu.regs
+            .set128(Register::XMM1, 0xA3A3_A3A3_A2A2_A2A2_A1A1_A1A1_A0A0_A0A0);
+
+        shufps_xmm_xmmm128_imm8(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(
+            cpu.regs.get128(Register::XMM5),
+            0xA0A0_A0A0_A2A2_A2A2_D2D2_D2D2_D0D0_D0D0
+        );
+    }
+
+    #[test]
+    fn movlpd_stores_the_low_half_of_an_xmm_register() {
+        let mut bytes = vec![0; 24];
+        bytes[..8].copy_from_slice(&[0x66, 0x0F, 0x13, 0x05, 0x10, 0, 0, 0]);
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs
+            .set128(Register::XMM0, 0xFEDC_BA98_7654_3210_0123_4567_89AB_CDEF);
+        let mem = Mem::from_slice(&bytes);
+
+        movlpd_m64_xmm(&mut cpu, mem, &instruction);
+
+        assert_eq!(mem.get_pod::<u64>(16), 0x0123_4567_89AB_CDEF);
+    }
+
+    #[test]
+    fn movlhps_replaces_only_the_high_destination_half() {
+        let bytes = [0x0F, 0x16, 0xC8]; // movlhps xmm1,xmm0
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs
+            .set128(Register::XMM0, 0x1111_2222_3333_4444_0123_4567_89AB_CDEF);
+        cpu.regs
+            .set128(Register::XMM1, 0xFEDC_BA98_7654_3210_5555_6666_7777_8888);
+
+        movlhps_xmm_xmm(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(
+            cpu.regs.get128(Register::XMM1),
+            0x0123_4567_89AB_CDEF_5555_6666_7777_8888
+        );
+    }
+
+    #[test]
+    fn movaps_stores_an_aligned_128_bit_memory_operand() {
+        let mut bytes = vec![0; 32];
+        bytes[..7].copy_from_slice(&[0x0F, 0x29, 0x05, 0x10, 0, 0, 0]);
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        let value = 0xFEDC_BA98_7654_3210_0123_4567_89AB_CDEF;
+        cpu.regs.set128(Register::XMM0, value);
+        let mem = Mem::from_slice(&bytes);
+
+        movaps_xmmm128_xmm(&mut cpu, mem, &instruction);
+
+        assert_eq!(mem.sub32(16, 16), value.to_le_bytes());
+        assert_eq!(cpu.state, crate::x86::CPUState::Running);
+    }
+
+    #[test]
+    fn movaps_rejects_an_unaligned_memory_operand_without_writing() {
+        let mut bytes = vec![0xA5; 32];
+        bytes[..7].copy_from_slice(&[0x0F, 0x29, 0x05, 0x0F, 0, 0, 0]);
+        let before = bytes[15..31].to_vec();
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs.set128(Register::XMM0, u128::MAX);
+        let mem = Mem::from_slice(&bytes);
+
+        movaps_xmmm128_xmm(&mut cpu, mem, &instruction);
+
+        assert_eq!(mem.sub32(15, 16), before);
+        assert_eq!(
+            cpu.state,
+            crate::x86::CPUState::Error("unaligned 128-bit operand at f".into())
+        );
+    }
+
+    #[test]
+    fn movups_loads_an_unaligned_128_bit_memory_operand() {
+        let mut bytes = vec![0; 32];
+        bytes[..7].copy_from_slice(&[0x0F, 0x10, 0x05, 0x0F, 0, 0, 0]);
+        let value = 0xFEDC_BA98_7654_3210_0123_4567_89AB_CDEF_u128;
+        bytes[15..31].copy_from_slice(&value.to_le_bytes());
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+
+        movups_xmm_xmmm128(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(cpu.regs.get128(Register::XMM0), value);
+        assert_eq!(cpu.state, crate::x86::CPUState::Running);
+    }
+
+    #[test]
+    fn movups_stores_an_unaligned_128_bit_memory_operand() {
+        let mut bytes = vec![0; 32];
+        bytes[..7].copy_from_slice(&[0x0F, 0x11, 0x05, 0x0F, 0, 0, 0]);
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        let value = 0xFEDC_BA98_7654_3210_0123_4567_89AB_CDEF_u128;
+        cpu.regs.set128(Register::XMM0, value);
+        let mem = Mem::from_slice(&bytes);
+
+        movups_xmmm128_xmm(&mut cpu, mem, &instruction);
+
+        assert_eq!(mem.sub32(15, 16), value.to_le_bytes());
+        assert_eq!(cpu.state, crate::x86::CPUState::Running);
+    }
+
+    #[test]
+    fn movdqa_loads_an_aligned_128_bit_memory_operand() {
+        let mut bytes = vec![0; 32];
+        bytes[..8].copy_from_slice(&[0x66, 0x0F, 0x6F, 0x0D, 0x10, 0, 0, 0]);
+        let value = 0xFEDC_BA98_7654_3210_0123_4567_89AB_CDEF_u128;
+        bytes[16..].copy_from_slice(&value.to_le_bytes());
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+
+        movdqa_xmm_xmmm128(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(cpu.regs.get128(Register::XMM1), value);
+        assert_eq!(cpu.state, crate::x86::CPUState::Running);
+    }
+
+    #[test]
+    fn movdqu_loads_an_unaligned_128_bit_memory_operand() {
+        let mut bytes = vec![0; 32];
+        bytes[..8].copy_from_slice(&[0xF3, 0x0F, 0x6F, 0x15, 0x0F, 0, 0, 0]);
+        let value = 0xFEDC_BA98_7654_3210_0123_4567_89AB_CDEF_u128;
+        bytes[15..31].copy_from_slice(&value.to_le_bytes());
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+
+        movdqu_xmm_xmmm128(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(cpu.regs.get128(Register::XMM2), value);
+        assert_eq!(cpu.state, crate::x86::CPUState::Running);
+    }
+
+    #[test]
+    fn movd_from_a_register_clears_the_upper_xmm_bits() {
+        let bytes = [0x66, 0x0F, 0x6E, 0xC0]; // movd xmm0,eax
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs.set32(Register::EAX, 0x89AB_CDEF);
+        cpu.regs.set128(Register::XMM0, u128::MAX);
+
+        movd_xmm_rm32(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(cpu.regs.get128(Register::XMM0), 0x89AB_CDEF);
+    }
+
+    #[test]
+    fn movd_stores_the_low_xmm_doubleword_to_memory() {
+        let mut bytes = vec![0; 20];
+        bytes[..8].copy_from_slice(&[0x66, 0x0F, 0x7E, 0x05, 0x10, 0, 0, 0]);
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs
+            .set128(Register::XMM0, 0xFEDC_BA98_7654_3210_0123_4567_89AB_CDEF);
+        let mem = Mem::from_slice(&bytes);
+
+        movd_rm32_xmm(&mut cpu, mem, &instruction);
+
+        assert_eq!(mem.get_pod::<u32>(16), 0x89AB_CDEF);
+    }
+
+    #[test]
+    fn pinsrw_replaces_only_the_selected_xmm_word() {
+        let bytes = [0x66, 0x0F, 0xC4, 0xC0, 0x09]; // pinsrw xmm0,eax,9 (word 1)
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs.set32(Register::EAX, 0xDEAD_BEEF);
+        cpu.regs
+            .set128(Register::XMM0, 0xFEDC_BA98_7654_3210_0123_4567_89AB_CDEF);
+
+        pinsrw_xmm_r32m16_imm8(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(
+            cpu.regs.get128(Register::XMM0),
+            0xFEDC_BA98_7654_3210_0123_4567_BEEF_CDEF
+        );
+    }
+
+    #[test]
+    fn movsd_memory_load_clears_the_high_half() {
+        let mut bytes = vec![0; 24];
+        bytes[..8].copy_from_slice(&[0xF2, 0x0F, 0x10, 0x05, 0x10, 0, 0, 0]);
+        bytes[16..24].copy_from_slice(&0x0123_4567_89AB_CDEF_u64.to_le_bytes());
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs.set128(Register::XMM0, u128::MAX);
+
+        movsd_xmm_xmmm64(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(cpu.regs.get128(Register::XMM0), 0x0123_4567_89AB_CDEF);
+    }
+
+    #[test]
+    fn movsd_register_move_preserves_the_high_half() {
+        let bytes = [0xF2, 0x0F, 0x10, 0xC1]; // movsd xmm0,xmm1
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs
+            .set128(Register::XMM0, 0xFEDC_BA98_7654_3210_0000_0000_0000_0000);
+        cpu.regs
+            .set128(Register::XMM1, 0x1111_2222_3333_4444_0123_4567_89AB_CDEF);
+
+        movsd_xmm_xmmm64(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(
+            cpu.regs.get128(Register::XMM0),
+            0xFEDC_BA98_7654_3210_0123_4567_89AB_CDEF
+        );
+    }
+
+    #[test]
+    fn movsd_stores_the_low_half_to_memory() {
+        let mut bytes = vec![0; 24];
+        bytes[..8].copy_from_slice(&[0xF2, 0x0F, 0x11, 0x05, 0x10, 0, 0, 0]);
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs
+            .set128(Register::XMM0, 0xFEDC_BA98_7654_3210_0123_4567_89AB_CDEF);
+        let mem = Mem::from_slice(&bytes);
+
+        movsd_xmmm64_xmm(&mut cpu, mem, &instruction);
+
+        assert_eq!(mem.get_pod::<u64>(16), 0x0123_4567_89AB_CDEF);
+    }
+
+    #[test]
+    fn movss_memory_load_clears_the_upper_xmm_bits() {
+        let mut bytes = vec![0; 20];
+        bytes[..8].copy_from_slice(&[0xF3, 0x0F, 0x10, 0x05, 0x10, 0, 0, 0]);
+        bytes[16..20].copy_from_slice(&0x89AB_CDEF_u32.to_le_bytes());
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs.set128(Register::XMM0, u128::MAX);
+
+        movss_xmm_xmmm32(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(cpu.regs.get128(Register::XMM0), 0x89AB_CDEF);
+    }
+
+    #[test]
+    fn movss_register_move_preserves_the_upper_xmm_bits() {
+        let bytes = [0xF3, 0x0F, 0x10, 0xC1]; // movss xmm0,xmm1
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs
+            .set128(Register::XMM0, 0xFEDC_BA98_7654_3210_0123_4567_0000_0000);
+        cpu.regs
+            .set128(Register::XMM1, 0x1111_2222_3333_4444_5555_6666_89AB_CDEF);
+
+        movss_xmm_xmmm32(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(
+            cpu.regs.get128(Register::XMM0),
+            0xFEDC_BA98_7654_3210_0123_4567_89AB_CDEF
+        );
+    }
+
+    #[test]
+    fn movq_memory_load_clears_the_upper_xmm_half() {
+        let mut bytes = vec![0; 24];
+        bytes[..8].copy_from_slice(&[0xF3, 0x0F, 0x7E, 0x15, 0x10, 0, 0, 0]);
+        bytes[16..24].copy_from_slice(&0x0123_4567_89AB_CDEF_u64.to_le_bytes());
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs.set128(Register::XMM2, u128::MAX);
+
+        movq_xmm_xmmm64(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(cpu.regs.get128(Register::XMM2), 0x0123_4567_89AB_CDEF);
+    }
+
+    #[test]
+    fn movq_stores_the_low_xmm_half_to_memory() {
+        let mut bytes = vec![0; 24];
+        bytes[..8].copy_from_slice(&[0x66, 0x0F, 0xD6, 0x05, 0x10, 0, 0, 0]);
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs
+            .set128(Register::XMM0, 0xFEDC_BA98_7654_3210_0123_4567_89AB_CDEF);
+        let mem = Mem::from_slice(&bytes);
+
+        movq_xmmm64_xmm(&mut cpu, mem, &instruction);
+
+        assert_eq!(mem.get_pod::<u64>(16), 0x0123_4567_89AB_CDEF);
+    }
+}

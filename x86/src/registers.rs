@@ -84,6 +84,9 @@ pub struct Registers {
     /// MMX registers.
     // TODO: officially these should alias the FPU registers(!).
     mm: [u64; 8],
+
+    /// XMM registers available to 32-bit SSE code.
+    xmm: [u128; 8],
 }
 
 #[allow(dead_code)]
@@ -121,6 +124,14 @@ const fn assert_enums_as_expected() {
     assert!(MM5 as u8 == MM0 as u8 + 5);
     assert!(MM6 as u8 == MM0 as u8 + 6);
     assert!(MM7 as u8 == MM0 as u8 + 7);
+
+    assert!(XMM1 as u8 == XMM0 as u8 + 1);
+    assert!(XMM2 as u8 == XMM0 as u8 + 2);
+    assert!(XMM3 as u8 == XMM0 as u8 + 3);
+    assert!(XMM4 as u8 == XMM0 as u8 + 4);
+    assert!(XMM5 as u8 == XMM0 as u8 + 5);
+    assert!(XMM6 as u8 == XMM0 as u8 + 6);
+    assert!(XMM7 as u8 == XMM0 as u8 + 7);
 }
 const _: () = assert_enums_as_expected();
 
@@ -253,5 +264,21 @@ impl Registers {
             unreachable!("{reg:?}");
         }
         self.mm[index] = value;
+    }
+
+    pub fn get128(&self, reg: Register) -> u128 {
+        let index = reg as usize - XMM0 as usize;
+        if index >= 8 {
+            unreachable!("{reg:?}");
+        }
+        self.xmm[index]
+    }
+
+    pub fn set128(&mut self, reg: Register, value: u128) {
+        let index = reg as usize - XMM0 as usize;
+        if index >= 8 {
+            unreachable!("{reg:?}");
+        }
+        self.xmm[index] = value;
     }
 }
