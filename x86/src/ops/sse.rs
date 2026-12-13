@@ -22,6 +22,15 @@ fn op1_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) -> Option<u12
     }
 }
 
+fn aligned_memory_address(cpu: &mut CPU, instruction: &Instruction) -> Option<u32> {
+    let address = x86_addr(cpu, instruction);
+    if address % 16 != 0 {
+        cpu.err(format!("unaligned 128-bit operand at {address:x}"));
+        return None;
+    }
+    Some(address)
+}
+
 /// `xorps`: bitwise exclusive OR of two packed 128-bit operands.
 pub fn xorps_xmm_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
     let Some(source) = op1_xmmm128(cpu, mem, instruction) else {
@@ -30,6 +39,53 @@ pub fn xorps_xmm_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
     let destination = instruction.op0_register();
     cpu.regs
         .set128(destination, cpu.regs.get128(destination) ^ source);
+}
+
+/// `movaps xmm,xmm/m128`: copy four packed single-precision values.
+///
+/// Unlike `movups`, a memory operand must be aligned on a 16-byte boundary.
+pub fn movaps_xmm_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let source = match instruction.op1_kind() {
+        OpKind::Register => cpu.regs.get128(instruction.op1_register()),
+        OpKind::Memory => {
+            let Some(address) = aligned_memory_address(cpu, instruction) else {
+                return;
+            };
+            if address.checked_add(16).is_none_or(|end| end > mem.len()) {
+                cpu.err(format!("oob at {address:x}+10"));
+                return;
+            }
+            u128::from_le_bytes(
+                mem.sub32(address, 16)
+                    .try_into()
+                    .expect("a 128-bit memory operand has 16 bytes"),
+            )
+        }
+        _ => unreachable!(),
+    };
+    cpu.regs.set128(instruction.op0_register(), source);
+}
+
+/// `movaps xmm/m128,xmm`: copy four packed single-precision values.
+///
+/// Unlike `movups`, a memory operand must be aligned on a 16-byte boundary.
+pub fn movaps_xmmm128_xmm(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let source = cpu.regs.get128(instruction.op1_register());
+    match instruction.op0_kind() {
+        OpKind::Register => cpu.regs.set128(instruction.op0_register(), source),
+        OpKind::Memory => {
+            let Some(address) = aligned_memory_address(cpu, instruction) else {
+                return;
+            };
+            if address.checked_add(16).is_none_or(|end| end > mem.len()) {
+                cpu.err(format!("oob at {address:x}+10"));
+                return;
+            }
+            mem.sub32_mut(address, 16)
+                .copy_from_slice(&source.to_le_bytes());
+        }
+        _ => unreachable!(),
+    }
 }
 
 /// `movlpd xmm,m64`: replace the low 64 bits of an XMM register from memory.
@@ -148,6 +204,43 @@ mod tests {
         movlpd_m64_xmm(&mut cpu, mem, &instruction);
 
         assert_eq!(mem.get_pod::<u64>(16), 0x0123_4567_89AB_CDEF);
+    }
+
+    #[test]
+    fn movaps_stores_an_aligned_128_bit_memory_operand() {
+        let mut bytes = vec![0; 32];
+        bytes[..7].copy_from_slice(&[0x0F, 0x29, 0x05, 0x10, 0, 0, 0]);
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        let value = 0xFEDC_BA98_7654_3210_0123_4567_89AB_CDEF;
+        cpu.regs.set128(Register::XMM0, value);
+        let mem = Mem::from_slice(&bytes);
+
+        movaps_xmmm128_xmm(&mut cpu, mem, &instruction);
+
+        assert_eq!(mem.sub32(16, 16), value.to_le_bytes());
+        assert_eq!(cpu.state, crate::x86::CPUState::Running);
+    }
+
+    #[test]
+    fn movaps_rejects_an_unaligned_memory_operand_without_writing() {
+        let mut bytes = vec![0xA5; 32];
+        bytes[..7].copy_from_slice(&[0x0F, 0x29, 0x05, 0x0F, 0, 0, 0]);
+        let before = bytes[15..31].to_vec();
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs.set128(Register::XMM0, u128::MAX);
+        let mem = Mem::from_slice(&bytes);
+
+        movaps_xmmm128_xmm(&mut cpu, mem, &instruction);
+
+        assert_eq!(mem.sub32(15, 16), before);
+        assert_eq!(
+            cpu.state,
+            crate::x86::CPUState::Error("unaligned 128-bit operand at f".into())
+        );
     }
 
     #[test]
