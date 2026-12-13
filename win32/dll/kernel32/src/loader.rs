@@ -218,10 +218,28 @@ async fn load_imports(sys: &mut dyn System, base: u32, imports_addr: &pe::IMAGE_
 /// TODO: any direct user of this misses out on the aliasing performed in resolve_dll.
 pub fn normalize_module_name(name: &str) -> String {
     let mut name = name.to_ascii_lowercase();
-    if !name.ends_with(".dll") && !name.ends_with(".exe") && !name.ends_with(".") {
+    if !name.ends_with(".dll")
+        && !name.ends_with(".exe")
+        && !name.ends_with(".hem")
+        && !name.ends_with(".")
+    {
         name.push_str(".dll");
     }
     name
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_module_name;
+
+    #[test]
+    fn preserves_legacy_hem_extension() {
+        assert_eq!(
+            normalize_module_name("PeEntryPointHere.hem"),
+            "peentrypointhere.hem"
+        );
+        assert_eq!(normalize_module_name("KERNEL32"), "kernel32.dll");
+    }
 }
 
 fn apply_relocs(file: &pe::File, memory: &mut Memory, base: u32) {
