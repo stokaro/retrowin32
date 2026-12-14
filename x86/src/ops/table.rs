@@ -510,6 +510,7 @@ const OP_TAB: [Option<OpImp>; 2553] = {
     tab[iced_x86::Code::Por_mm_mmm64 as usize] = Some(por_mm_mmm64);
     tab[iced_x86::Code::Pxor_mm_mmm64 as usize] = Some(pxor_mm_mmm64);
     tab[iced_x86::Code::Xorps_xmm_xmmm128 as usize] = Some(xorps_xmm_xmmm128);
+    tab[iced_x86::Code::Andps_xmm_xmmm128 as usize] = Some(andps_xmm_xmmm128);
     tab[iced_x86::Code::Pxor_xmm_xmmm128 as usize] = Some(pxor_xmm_xmmm128);
     tab[iced_x86::Code::Pcmpeqb_xmm_xmmm128 as usize] = Some(pcmpeqb_xmm_xmmm128);
     tab[iced_x86::Code::Pand_xmm_xmmm128 as usize] = Some(pand_xmm_xmmm128);

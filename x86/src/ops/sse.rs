@@ -46,6 +46,11 @@ pub fn pxor_xmm_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
     xorps_xmm_xmmm128(cpu, mem, instruction);
 }
 
+/// `andps xmm,xmm/m128`: bitwise AND of two packed 128-bit operands.
+pub fn andps_xmm_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    pand_xmm_xmmm128(cpu, mem, instruction);
+}
+
 /// `pcmpeqb xmm,xmm/m128`: compare sixteen packed bytes for equality.
 pub fn pcmpeqb_xmm_xmmm128(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
     let Some(source) = op1_xmmm128(cpu, mem, instruction) else {
@@ -641,6 +646,25 @@ mod tests {
         pxor_xmm_xmmm128(&mut cpu, Mem::from_slice(&bytes), &instruction);
 
         assert_eq!(cpu.regs.get128(Register::XMM0), 0);
+    }
+
+    #[test]
+    fn andps_masks_an_xmm_register() {
+        let bytes = [0x0F, 0x54, 0xD9]; // andps xmm3,xmm1
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs
+            .set128(Register::XMM3, 0xFFFF_0000_FFFF_0000_FFFF_0000_FFFF_0000);
+        cpu.regs
+            .set128(Register::XMM1, 0xFFFF_FFFF_0000_0000_FFFF_FFFF_0000_0000);
+
+        andps_xmm_xmmm128(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(
+            cpu.regs.get128(Register::XMM3),
+            0xFFFF_0000_0000_0000_FFFF_0000_0000_0000
+        );
     }
 
     #[test]
