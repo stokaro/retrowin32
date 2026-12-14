@@ -455,6 +455,31 @@ impl MachineX<Emulator> {
         Ok(())
     }
 
+    /// Begin running a DLL's process-detach entry point and unregister it.
+    ///
+    /// Drive the machine with [`Machine::run`] until it stops, then retrieve
+    /// the detached module handle with [`Machine::take_task_result`]. The
+    /// image remains mapped until the machine is discarded.
+    pub fn start_unload_dll(&mut self, module_name: String) -> Result<(), TaskStartError> {
+        self.start_task()?;
+        if self.emu.x86.cpus.is_empty() {
+            self.emu.task_running = false;
+            return Err(TaskStartError::NoGuestThread);
+        }
+
+        let machine = self as *mut Machine;
+        self.emu.x86.cpu_mut().call_async(Box::pin(async move {
+            let machine = unsafe { &mut *machine };
+            let result = kernel32::loader::unload_dll(machine, &module_name)
+                .await
+                .map(|module| module.to_raw())
+                .map_err(|error| error.to_string());
+            machine.finish_task(result);
+            0xFFFF_FFF0
+        }));
+        Ok(())
+    }
+
     /// Begin one call to a guest cdecl function.
     pub fn start_guest_call(
         &mut self,
@@ -964,6 +989,7 @@ mod tests {
     use super::*;
     use memory::ExtensionsMut;
     use win32_system::{System, dll::Shim};
+    use win32_winapi::HMODULE;
     use x86::Register;
 
     unsafe fn test_shim(_sys: &mut dyn System, _stack_args: u32) -> ABIReturn {
@@ -1412,6 +1438,84 @@ mod tests {
         run_bounded(&mut machine);
 
         assert_eq!(machine.take_task_result().unwrap().unwrap(), 0x159);
+
+        machine
+            .start_unload_dll("retrowin32_test.dll".into())
+            .unwrap();
+        run_bounded(&mut machine);
+        assert_eq!(machine.take_task_result().unwrap().unwrap(), module);
+        assert!(
+            machine
+                .export_address("retrowin32_test.dll", "retrowin32_test_callback1")
+                .is_none()
+        );
+        assert!(machine.module_image_range("retrowin32_test.dll").is_none());
+    }
+
+    #[test]
+    fn portable_dll_lifecycle_calls_process_detach_once() {
+        let mut machine = Machine::with_limits(
+            Box::new(NoHost),
+            MachineLimits {
+                memory_bytes: 64 << 20,
+                instructions: Some(50_000),
+                host_calls: Some(16),
+                bulk_memory_bytes: None,
+            },
+        )
+        .unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        machine
+            .start_load_dll("retrowin32_test.dll".into())
+            .unwrap();
+        run_bounded(&mut machine);
+        machine.take_task_result().unwrap().unwrap();
+
+        let recorded = machine.allocate_guest_bytes(&[0; 12]).unwrap();
+        let mut entry = Vec::new();
+        for (stack_offset, destination) in [(4u8, recorded), (8, recorded + 4), (12, recorded + 8)]
+        {
+            entry.extend_from_slice(&[0x8B, 0x44, 0x24, stack_offset]); // mov eax,[esp+n]
+            entry.push(0xA3); // mov [absolute],eax
+            entry.extend_from_slice(&destination.to_le_bytes());
+        }
+        entry.extend_from_slice(&[0xB8, 1, 0, 0, 0]); // mov eax,1
+        entry.extend_from_slice(&[0xC2, 12, 0]); // ret 12 (stdcall)
+        let entry_point = machine.allocate_guest_bytes(&entry).unwrap();
+        let image_base = 0x50_0000;
+        kernel32::get_state(&machine).modules.insert(
+            HMODULE::from_raw(image_base),
+            kernel32::loader::Module {
+                name: "lifecycle.dll".into(),
+                image_base,
+                image_size: 0x1000,
+                entry_point: Some(entry_point),
+                ..Default::default()
+            },
+        );
+
+        machine.start_unload_dll("lifecycle.dll".into()).unwrap();
+        run_bounded(&mut machine);
+        assert_eq!(machine.take_task_result().unwrap().unwrap(), image_base);
+        assert_eq!(
+            machine.read_guest_bytes(recorded, 12).unwrap(),
+            [
+                image_base.to_le_bytes(),
+                0u32.to_le_bytes(),
+                0u32.to_le_bytes(),
+            ]
+            .concat()
+        );
+        assert!(machine.module_image_range("lifecycle.dll").is_none());
+
+        machine.write_guest_bytes(recorded, &[0xFF; 12]).unwrap();
+        machine.start_unload_dll("lifecycle.dll".into()).unwrap();
+        run_bounded(&mut machine);
+        assert_eq!(
+            machine.take_task_result().unwrap().unwrap_err(),
+            "\"lifecycle.dll\" is not loaded"
+        );
+        assert_eq!(machine.read_guest_bytes(recorded, 12).unwrap(), [0xFF; 12]);
     }
 
     fn run_bounded(machine: &mut Machine) {

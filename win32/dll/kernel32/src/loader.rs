@@ -516,6 +516,37 @@ pub async fn load_dll(sys: &mut dyn System, name: &str) -> anyhow::Result<HMODUL
     }
 }
 
+/// Invoke one loaded DLL's process-detach entry point and unregister it.
+///
+/// The image stays mapped until the process is discarded. Portable hosts use
+/// this bounded lifecycle boundary before discarding their machine, so the
+/// DLL can run its CRT terminators while its imports and module handle are
+/// still valid.
+pub async fn unload_dll(sys: &mut dyn System, name: &str) -> anyhow::Result<HMODULE> {
+    let module_name = normalize_module_name(name);
+    let (hmodule, image_base, entry_point) = {
+        let state = get_state(sys);
+        let (&hmodule, module) = state
+            .modules
+            .iter()
+            .find(|(_, module)| module.name == module_name)
+            .ok_or_else(|| anyhow::anyhow!("{module_name:?} is not loaded"))?;
+        (hmodule, module.image_base, module.entry_point)
+    };
+
+    if let Some(entry_point) = entry_point {
+        let h_instance = image_base;
+        let reason = 0u32; // DLL_PROCESS_DETACH
+        let reserved = 0u32;
+        // Windows ignores DllMain's return value during process detach.
+        sys.call_x86(entry_point, vec![h_instance, reason, reserved])
+            .await;
+    }
+
+    get_state(sys).modules.remove(&hmodule);
+    Ok(hmodule)
+}
+
 fn register_builtin_shims(sys: &mut dyn System, shims: &'static [Shim], hmodule: HMODULE) {
     // For builtins, register all the exports as known symbols.
     let addr_to_shim = {
