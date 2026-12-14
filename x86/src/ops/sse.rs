@@ -484,6 +484,29 @@ pub fn addsd_xmm_xmmm64(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
     );
 }
 
+/// `mulsd xmm,xmm/m64`: multiply one scalar double and preserve the upper half.
+pub fn mulsd_xmm_xmmm64(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let source = match instruction.op1_kind() {
+        OpKind::Register => cpu.regs.get128(instruction.op1_register()) as u64,
+        OpKind::Memory => {
+            let address = x86_addr(cpu, instruction);
+            if mem.is_oob::<u64>(address) {
+                cpu.err(format!("oob at {address:x}+8"));
+                return;
+            }
+            mem.get_pod::<u64>(address)
+        }
+        _ => unreachable!(),
+    };
+    let destination = instruction.op0_register();
+    let current = cpu.regs.get128(destination);
+    let product = f64::from_bits(current as u64) * f64::from_bits(source);
+    cpu.regs.set128(
+        destination,
+        (current & (u128::from(u64::MAX) << 64)) | u128::from(product.to_bits()),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1077,6 +1100,58 @@ mod tests {
         let mut cpu = CPU::default();
 
         addsd_xmm_xmmm64(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(cpu.state, crate::x86::CPUState::Error("oob at 8+8".into()));
+    }
+
+    #[test]
+    fn mulsd_multiplies_the_low_lane_and_preserves_the_upper_half() {
+        let bytes = [0xF2, 0x0F, 0x59, 0xC1]; // mulsd xmm0,xmm1
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        let upper = 0xFEDC_BA98_7654_3210_u128 << 64;
+        cpu.regs
+            .set128(Register::XMM0, upper | u128::from((-1.5_f64).to_bits()));
+        cpu.regs
+            .set128(Register::XMM1, u128::from(2.5_f64.to_bits()));
+
+        mulsd_xmm_xmmm64(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(
+            cpu.regs.get128(Register::XMM0),
+            upper | u128::from((-3.75_f64).to_bits())
+        );
+    }
+
+    #[test]
+    fn mulsd_reads_a_bounded_memory_operand() {
+        let mut bytes = vec![0; 24];
+        bytes[..8].copy_from_slice(&[0xF2, 0x0F, 0x59, 0x05, 0x10, 0, 0, 0]);
+        bytes[16..24].copy_from_slice(&2.5_f64.to_bits().to_le_bytes());
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs
+            .set128(Register::XMM0, u128::from(1.5_f64.to_bits()));
+
+        mulsd_xmm_xmmm64(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(
+            cpu.regs.get128(Register::XMM0),
+            u128::from(3.75_f64.to_bits())
+        );
+        assert_eq!(cpu.state, crate::x86::CPUState::Running);
+    }
+
+    #[test]
+    fn mulsd_rejects_an_out_of_bounds_memory_operand() {
+        let bytes = [0xF2, 0x0F, 0x59, 0x05, 0x08, 0, 0, 0];
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+
+        mulsd_xmm_xmmm64(&mut cpu, Mem::from_slice(&bytes), &instruction);
 
         assert_eq!(cpu.state, crate::x86::CPUState::Error("oob at 8+8".into()));
     }
