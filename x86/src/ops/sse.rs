@@ -1,5 +1,5 @@
 use super::helpers::x86_addr;
-use crate::x86::CPU;
+use crate::{registers::Flags, x86::CPU};
 use iced_x86::{Instruction, OpKind};
 use memory::{Extensions, ExtensionsMut, Mem};
 
@@ -483,6 +483,35 @@ pub fn cvttsd2si_r32_xmmm64(cpu: &mut CPU, mem: Mem, instruction: &Instruction) 
             i32::MIN
         };
     cpu.regs.set32(instruction.op0_register(), result as u32);
+}
+
+/// `ucomisd xmm,xmm/m64`: compare scalar doubles and set integer flags.
+pub fn ucomisd_xmm_xmmm64(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let source = match instruction.op1_kind() {
+        OpKind::Register => cpu.regs.get128(instruction.op1_register()) as u64,
+        OpKind::Memory => {
+            let address = x86_addr(cpu, instruction);
+            if mem.is_oob::<u64>(address) {
+                cpu.err(format!("oob at {address:x}+8"));
+                return;
+            }
+            mem.get_pod::<u64>(address)
+        }
+        _ => unreachable!(),
+    };
+    let left = f64::from_bits(cpu.regs.get128(instruction.op0_register()) as u64);
+    let right = f64::from_bits(source);
+    let (zero, parity, carry) = match left.partial_cmp(&right) {
+        Some(std::cmp::Ordering::Greater) => (false, false, false),
+        Some(std::cmp::Ordering::Less) => (false, false, true),
+        Some(std::cmp::Ordering::Equal) => (true, false, false),
+        None => (true, true, true),
+    };
+    cpu.flags.set(Flags::ZF, zero);
+    cpu.flags.set(Flags::PF, parity);
+    cpu.flags.set(Flags::CF, carry);
+    // Intel also clears AF, which this CPU model does not represent.
+    cpu.flags.remove(Flags::OF | Flags::SF);
 }
 
 /// `addsd xmm,xmm/m64`: add one scalar double and preserve the upper half.
@@ -1156,6 +1185,67 @@ mod tests {
         let mut cpu = CPU::default();
 
         cvttsd2si_r32_xmmm64(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(cpu.state, crate::x86::CPUState::Error("oob at 8+8".into()));
+    }
+
+    #[test]
+    fn ucomisd_sets_flags_for_every_comparison_outcome() {
+        let bytes = [0x66, 0x0F, 0x2E, 0xC1]; // ucomisd xmm0,xmm1
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        let cases = [
+            (2.0_f64, 1.0_f64, (false, false, false)),
+            (1.0, 2.0, (false, false, true)),
+            (2.0, 2.0, (true, false, false)),
+            (f64::NAN, 2.0, (true, true, true)),
+        ];
+
+        for (left, right, expected) in cases {
+            cpu.regs.set128(Register::XMM0, u128::from(left.to_bits()));
+            cpu.regs.set128(Register::XMM1, u128::from(right.to_bits()));
+            cpu.flags.insert(Flags::OF | Flags::SF);
+
+            ucomisd_xmm_xmmm64(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+            assert_eq!(
+                (
+                    cpu.flags.contains(Flags::ZF),
+                    cpu.flags.contains(Flags::PF),
+                    cpu.flags.contains(Flags::CF)
+                ),
+                expected
+            );
+            assert!(!cpu.flags.intersects(Flags::OF | Flags::SF));
+        }
+    }
+
+    #[test]
+    fn ucomisd_reads_a_bounded_memory_operand() {
+        let mut bytes = vec![0; 24];
+        bytes[..8].copy_from_slice(&[0x66, 0x0F, 0x2E, 0x05, 0x10, 0, 0, 0]);
+        bytes[16..24].copy_from_slice(&2.0_f64.to_bits().to_le_bytes());
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs
+            .set128(Register::XMM0, u128::from(1.0_f64.to_bits()));
+
+        ucomisd_xmm_xmmm64(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert!(cpu.flags.contains(Flags::CF));
+        assert_eq!(cpu.state, crate::x86::CPUState::Running);
+    }
+
+    #[test]
+    fn ucomisd_rejects_an_out_of_bounds_memory_operand() {
+        let bytes = [0x66, 0x0F, 0x2E, 0x05, 0x08, 0, 0, 0];
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+
+        ucomisd_xmm_xmmm64(&mut cpu, Mem::from_slice(&bytes), &instruction);
 
         assert_eq!(cpu.state, crate::x86::CPUState::Error("oob at 8+8".into()));
     }
