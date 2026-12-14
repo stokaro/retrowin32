@@ -243,6 +243,19 @@ pub struct Emulator {
 
 pub type Machine = MachineX<Emulator>;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GuestRegisters {
+    pub eax: u32,
+    pub ebx: u32,
+    pub ecx: u32,
+    pub edx: u32,
+    pub esi: u32,
+    pub edi: u32,
+    pub esp: u32,
+    pub ebp: u32,
+    pub eip: u32,
+}
+
 impl MachineX<Emulator> {
     pub fn new(host: Box<dyn host::Host>) -> Self {
         Self::with_limits(host, MachineLimits::default())
@@ -301,6 +314,21 @@ impl MachineX<Emulator> {
             .cpus
             .get(self.emu.x86.cur_cpu)
             .map(|cpu| cpu.regs.eip)
+    }
+
+    pub fn guest_registers(&self) -> Option<GuestRegisters> {
+        let cpu = self.emu.x86.cpus.get(self.emu.x86.cur_cpu)?;
+        Some(GuestRegisters {
+            eax: cpu.regs.get32(x86::Register::EAX),
+            ebx: cpu.regs.get32(x86::Register::EBX),
+            ecx: cpu.regs.get32(x86::Register::ECX),
+            edx: cpu.regs.get32(x86::Register::EDX),
+            esi: cpu.regs.get32(x86::Register::ESI),
+            edi: cpu.regs.get32(x86::Register::EDI),
+            esp: cpu.regs.get32(x86::Register::ESP),
+            ebp: cpu.regs.get32(x86::Register::EBP),
+            eip: cpu.regs.eip,
+        })
     }
 
     pub fn module_location(&self, address: u32) -> Option<(String, u32)> {
@@ -1028,6 +1056,7 @@ mod tests {
 
         assert!(machine.instruction_count() >= 3);
         assert_eq!(machine.instruction_pointer(), Some(0x1_0000));
+        assert_eq!(machine.guest_registers().unwrap().eip, 0x1_0000);
         assert_eq!(
             machine.emu.status,
             Status::Error {
