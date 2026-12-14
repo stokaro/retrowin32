@@ -2921,18 +2921,18 @@ mod wrappers {
         use kernel32::nls::*;
         unsafe {
             let mem = sys.mem().detach();
-            let Locale = <LCID>::from_stack(mem, stack_args + 0u32);
+            let _Locale = <LCID>::from_stack(mem, stack_args + 0u32);
             let dwInfoType = <u32>::from_stack(mem, stack_args + 4u32);
             let lpSrcStr = <u32>::from_stack(mem, stack_args + 8u32);
             let cchSrc = <i32>::from_stack(mem, stack_args + 12u32);
-            let lpCharType = <Option<&mut u32>>::from_stack(mem, stack_args + 16u32);
+            let lpCharType = <u32>::from_stack(mem, stack_args + 16u32);
             let __trace_record = if trace::enabled("kernel32/nls") {
                 trace::Record::new(
                     kernel32::nls::GetStringTypeA_pos,
                     "kernel32/nls",
                     "GetStringTypeA",
                     &[
-                        ("Locale", &Locale),
+                        ("Locale", &_Locale),
                         ("dwInfoType", &dwInfoType),
                         ("lpSrcStr", &lpSrcStr),
                         ("cchSrc", &cchSrc),
@@ -2944,7 +2944,7 @@ mod wrappers {
                 None
             };
             let result = kernel32::nls::GetStringTypeA(
-                sys, Locale, dwInfoType, lpSrcStr, cchSrc, lpCharType,
+                sys, _Locale, dwInfoType, lpSrcStr, cchSrc, lpCharType,
             );
             if let Some(mut __trace_record) = __trace_record {
                 __trace_record.exit(&result);
@@ -2959,7 +2959,7 @@ mod wrappers {
             let dwInfoType = <u32>::from_stack(mem, stack_args + 0u32);
             let lpSrcStr = <u32>::from_stack(mem, stack_args + 4u32);
             let cchSrc = <i32>::from_stack(mem, stack_args + 8u32);
-            let lpCharType = <Option<&mut u32>>::from_stack(mem, stack_args + 12u32);
+            let lpCharType = <u32>::from_stack(mem, stack_args + 12u32);
             let __trace_record = if trace::enabled("kernel32/nls") {
                 trace::Record::new(
                     kernel32::nls::GetStringTypeW_pos,
