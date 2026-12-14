@@ -565,6 +565,10 @@ const OP_TAB: [Option<OpImp>; 2553] = {
     tab[iced_x86::Code::Nopw as usize] = Some(nop);
     tab[iced_x86::Code::Nop_rm16 as usize] = Some(nop);
     tab[iced_x86::Code::Nop_rm32 as usize] = Some(nop);
+    // Guest execution is single-threaded and memory accesses are already
+    // serialized by the interpreter, so an x86 load fence has no additional
+    // observable effect here.
+    tab[iced_x86::Code::Lfence as usize] = Some(nop);
 
     tab[iced_x86::Code::Int3 as usize] = Some(int3);
     tab[iced_x86::Code::Ud2 as usize] = Some(ud2);
@@ -629,5 +633,21 @@ mod tests {
         assert_eq!(cpu.regs.get8(Register::AL), 0xF8);
         assert!(cpu.flags.contains(Flags::SF));
         assert!(!cpu.flags.intersects(Flags::CF | Flags::ZF | Flags::OF));
+    }
+
+    #[test]
+    fn lfence_decodes_and_preserves_cpu_state() {
+        let bytes = [0x0F, 0xAE, 0xE8];
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let operation = decode(&instruction).expect("lfence must be implemented");
+        let mut cpu = CPU::default();
+        cpu.regs.set32(Register::EAX, 0x1234_5678);
+        cpu.flags.insert(Flags::CF | Flags::ZF);
+
+        operation.execute(&mut cpu, Mem::from_slice(&bytes));
+
+        assert_eq!(cpu.regs.get32(Register::EAX), 0x1234_5678);
+        assert!(cpu.flags.contains(Flags::CF | Flags::ZF));
     }
 }
