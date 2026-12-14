@@ -344,8 +344,13 @@ async fn init_module(
         let hInstance = image_base;
         let fdwReason = 1u32; // DLL_PROCESS_ATTACH
         let lpvReserved = 0u32;
-        sys.call_x86(entry_point, vec![hInstance, fdwReason, lpvReserved])
+        let attached = sys
+            .call_x86(entry_point, vec![hInstance, fdwReason, lpvReserved])
             .await;
+        if attached == 0 {
+            get_state(sys).modules.remove(&hmodule);
+            anyhow::bail!("DLL process-attach entry point returned false");
+        }
     }
 
     Ok(hmodule)
