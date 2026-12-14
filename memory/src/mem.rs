@@ -153,7 +153,8 @@ impl<'m> Mem<'m> {
     }
 
     pub fn is_oob<T>(&self, addr: u32) -> bool {
-        addr + size_of::<T>() as u32 > self.len()
+        addr.checked_add(size_of::<T>() as u32)
+            .is_none_or(|end| end > self.len())
     }
 
     fn get_ptr_unchecked(&self, ofs: u32) -> *mut u8 {
@@ -244,5 +245,18 @@ impl<'m> ExtensionsMut<'m> for Mem<'m> {
     fn sub32_mut(self, ofs: u32, len: u32) -> &'m mut [u8] {
         assert!(ofs + len <= self.len());
         unsafe { std::slice::from_raw_parts_mut(self.ptr.add(ofs as usize), len as usize) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn out_of_bounds_check_handles_wrapping_guest_addresses() {
+        let memory = [0u8; 8];
+        let memory = Mem::from_slice(&memory);
+
+        assert!(memory.is_oob::<u32>(u32::MAX - 1));
     }
 }
