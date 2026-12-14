@@ -260,6 +260,7 @@ const OP_TAB: [Option<OpImp>; 2553] = {
     tab[iced_x86::Code::Add_r8_rm8 as usize] = Some(add_r8_rm8);
     tab[iced_x86::Code::Adc_rm32_r32 as usize] = Some(adc_rm32_rm32);
     tab[iced_x86::Code::Adc_r32_rm32 as usize] = Some(adc_rm32_rm32);
+    tab[iced_x86::Code::Adc_rm32_imm32 as usize] = Some(adc_rm32_imm32);
     tab[iced_x86::Code::Adc_rm32_imm8 as usize] = Some(adc_rm32_imm8);
     tab[iced_x86::Code::Adc_rm16_imm8 as usize] = Some(adc_rm16_imm8);
     tab[iced_x86::Code::Adc_rm8_r8 as usize] = Some(adc_rm8_rm8);
