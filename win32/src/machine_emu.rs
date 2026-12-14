@@ -6,7 +6,11 @@ use crate::{
 };
 use builtin_kernel32 as kernel32;
 use memory::{Extensions, ExtensionsMut, Mem, MemImpl};
-use std::collections::{HashMap, HashSet};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 use win32_system::{dll::Handler, host, memory::Memory};
 use win32_winapi::calling_convention::ABIReturn;
 
@@ -33,7 +37,7 @@ pub struct MachineLimits {
 /// The callback never receives the emulator's raw pointers.  This keeps host
 /// adapters safe even when the guest supplies an invalid packet address.
 pub struct GuestCall<'a> {
-    memory: memory::Mem<'a>,
+    machine: &'a mut Machine,
     stack_args: u32,
 }
 
@@ -56,16 +60,29 @@ impl GuestCall<'_> {
     }
 
     pub fn read(&self, address: u32, length: usize) -> Result<&[u8], GuestMemoryError> {
-        let end = checked_guest_range(self.memory.len(), address, length)?;
-        Ok(self.memory.slice(address..end))
+        let memory = self.machine.memory.mem();
+        let end = checked_guest_range(memory.len(), address, length)?;
+        Ok(memory.slice(address..end))
     }
 
     pub fn write(&mut self, address: u32, bytes: &[u8]) -> Result<(), GuestMemoryError> {
-        let end = checked_guest_range(self.memory.len(), address, bytes.len())?;
-        self.memory
+        let memory = self.machine.memory.mem();
+        let end = checked_guest_range(memory.len(), address, bytes.len())?;
+        memory
             .sub32_mut(address, end - address)
             .copy_from_slice(bytes);
         Ok(())
+    }
+
+    /// Call one cdecl guest callback before returning from the current host
+    /// callback.
+    ///
+    /// The nested call uses the current guest thread and therefore preserves
+    /// the suspended caller's stack and registers. Machine instruction,
+    /// host-call, and bulk-memory limits continue to apply.
+    pub fn call_cdecl(&mut self, function: u32, arguments: Vec<u32>) -> Result<u32, String> {
+        self.machine
+            .call_cdecl_from_host_callback(function, arguments)
     }
 }
 
@@ -460,6 +477,40 @@ impl MachineX<Emulator> {
         Ok(())
     }
 
+    fn call_cdecl_from_host_callback(
+        &mut self,
+        function: u32,
+        arguments: Vec<u32>,
+    ) -> Result<u32, String> {
+        if function == 0 {
+            return Err("nested guest callback address is null".into());
+        }
+        let resume = self.emu.x86.cpu().regs.eip;
+        let result = Rc::new(Cell::new(None));
+        let completed = Rc::clone(&result);
+        let machine = self as *mut Machine;
+        self.emu.x86.cpu_mut().call_async(Box::pin(async move {
+            // SAFETY: this future is polled only by the same machine before
+            // `call_cdecl_from_host_callback` returns.
+            let machine = unsafe { &mut *machine };
+            let value = machine.call_x86_cdecl(function, arguments).await;
+            completed.set(Some(value));
+            resume
+        }));
+
+        while result.get().is_none() {
+            if !self.run() {
+                return Err(format!(
+                    "nested guest callback stopped: status={:?}",
+                    self.emu.status
+                ));
+            }
+        }
+        result
+            .get()
+            .ok_or_else(|| "nested guest callback did not return".into())
+    }
+
     pub fn export_address(&self, module: &str, name: &str) -> Option<u32> {
         kernel32::loader::find_symbol(self, module, name)
     }
@@ -712,7 +763,7 @@ impl MachineX<Emulator> {
 
         if let Some(mut callback) = self.emu.callbacks.remove(&shim_addr) {
             let result = callback.call(GuestCall {
-                memory: self.memory.mem(),
+                machine: self,
                 stack_args,
             });
             self.emu.callbacks.insert(shim_addr, callback);
@@ -1237,6 +1288,37 @@ mod tests {
 
         assert_eq!(machine.memory.mem().get_pod::<u32>(packet), 0x159);
         assert_eq!(machine.emu.x86.cpu().regs.get32(Register::EAX), 37);
+        assert_eq!(machine.host_call_count(), 1);
+    }
+
+    #[test]
+    fn safe_host_callback_calls_a_nested_guest_cdecl_function() {
+        let limits = MachineLimits {
+            memory_bytes: 64 << 20,
+            instructions: Some(1_000),
+            host_calls: Some(2),
+            bulk_memory_bytes: None,
+        };
+        let mut machine = Machine::with_limits(Box::new(NoHost), limits).unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        let callback = machine
+            .install_cdecl_callback(|mut call: GuestCall<'_>| {
+                let line = call.argument_u32(0).map_err(|error| error.to_string())?;
+                let data = call.argument_u32(1).map_err(|error| error.to_string())?;
+                call.call_cdecl(line, vec![2, data])
+            })
+            .unwrap();
+        // mov eax,[esp+4]; add eax,[esp+8]; ret
+        let line = machine
+            .allocate_guest_bytes(&[0x8B, 0x44, 0x24, 0x04, 0x03, 0x44, 0x24, 0x08, 0xC3])
+            .unwrap();
+        machine.emu.x86.new_cpu();
+        machine.new_thread_impl(false, 1 << 20, 0, &[]);
+
+        machine.start_guest_call(callback, vec![line, 40]).unwrap();
+        run_bounded(&mut machine);
+
+        assert_eq!(machine.take_task_result().unwrap().unwrap(), 42);
         assert_eq!(machine.host_call_count(), 1);
     }
 
