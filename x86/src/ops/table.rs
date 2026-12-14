@@ -211,6 +211,7 @@ const OP_TAB: [Option<OpImp>; 2553] = {
     tab[iced_x86::Code::Sar_rm32_imm8 as usize] = Some(sar_rm32_imm8);
     tab[iced_x86::Code::Sar_rm32_1 as usize] = Some(sar_rm32_imm8);
     tab[iced_x86::Code::Sar_rm32_CL as usize] = Some(sar_rm32_cl);
+    tab[iced_x86::Code::Sar_rm8_imm8 as usize] = Some(sar_rm8_imm8);
     tab[iced_x86::Code::Sar_rm8_1 as usize] = Some(sar_rm8_imm8);
     tab[iced_x86::Code::Sar_rm8_CL as usize] = Some(sar_rm8_cl);
 
@@ -606,4 +607,27 @@ pub fn decode(instr: &Instruction) -> Option<Op> {
         imp: OP_TAB[instr.code() as usize]?,
         instr: instr.clone(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registers::Flags;
+    use iced_x86::{Decoder, DecoderOptions, Register};
+
+    #[test]
+    fn sar_rm8_imm8_decodes_and_preserves_the_sign() {
+        let bytes = [0xC0, 0xF8, 0x04]; // sar al,4
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let operation = decode(&instruction).expect("sar al,4 must be implemented");
+        let mut cpu = CPU::default();
+        cpu.regs.set8(Register::AL, 0x80);
+
+        operation.execute(&mut cpu, Mem::from_slice(&bytes));
+
+        assert_eq!(cpu.regs.get8(Register::AL), 0xF8);
+        assert!(cpu.flags.contains(Flags::SF));
+        assert!(!cpu.flags.intersects(Flags::CF | Flags::ZF | Flags::OF));
+    }
 }
