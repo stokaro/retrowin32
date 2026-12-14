@@ -496,6 +496,14 @@ impl MachineX<Emulator> {
         Ok(memory.slice(address..end).to_vec())
     }
 
+    /// Size of a live allocation in the guest process heap.
+    pub fn guest_allocation_size(&self, address: u32) -> Option<usize> {
+        self.memory
+            .process_heap
+            .size(self.memory.mem(), address)
+            .map(|size| size as usize)
+    }
+
     /// Replace bytes in an already allocated guest range.
     ///
     /// Portable DLL hosts use this to reuse bounded ABI packets between guest

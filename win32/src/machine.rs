@@ -1,5 +1,6 @@
 use crate::builtin_dlls::resolve_dll;
 use builtin_kernel32 as kernel32;
+use builtin_user32 as user32;
 use builtin_winmm as winmm;
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
@@ -50,6 +51,14 @@ where
 
     pub fn break_on_startup(&mut self) {
         kernel32::get_state(self).break_on_startup = true;
+    }
+
+    /// Guest clipboard formats and their process-local allocation handles.
+    ///
+    /// This does not expose a host clipboard. An embedding application may
+    /// inspect and copy the allocations after guest execution finishes.
+    pub fn clipboard_handles(&self) -> Vec<(u32, u32)> {
+        user32::get_state(self).clipboard.handles()
     }
 }
 

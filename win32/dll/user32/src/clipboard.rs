@@ -17,6 +17,17 @@ pub struct Clipboard {
 }
 
 impl Clipboard {
+    /// Guest-owned handles currently published by the process.
+    ///
+    /// Embedders may copy the bounded guest allocations after a call returns.
+    /// The handles themselves must not escape the emulator process.
+    pub fn handles(&self) -> Vec<(u32, u32)> {
+        self.data
+            .iter()
+            .map(|(&format, &handle)| (format, handle))
+            .collect()
+    }
+
     fn open(&mut self) -> bool {
         if self.open {
             return false;
@@ -84,6 +95,7 @@ mod tests {
         assert!(!clipboard.open());
         assert!(clipboard.empty());
         assert_eq!(clipboard.set(1, 0x1234), 0x1234);
+        assert_eq!(clipboard.handles(), vec![(1, 0x1234)]);
         assert!(clipboard.close());
         assert!(!clipboard.close());
         assert_eq!(clipboard.set(1, 0x5678), 0);
