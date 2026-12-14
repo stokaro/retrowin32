@@ -3871,6 +3871,29 @@ mod wrappers {
             result.into()
         }
     }
+    pub unsafe fn InterlockedFlushSList(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
+        use kernel32::misc::*;
+        unsafe {
+            let mem = sys.mem().detach();
+            let ListHead = <Option<&mut SLIST_HEADER>>::from_stack(mem, stack_args + 0u32);
+            let __trace_record = if trace::enabled("kernel32/misc") {
+                trace::Record::new(
+                    kernel32::misc::InterlockedFlushSList_pos,
+                    "kernel32/misc",
+                    "InterlockedFlushSList",
+                    &[("ListHead", &ListHead)],
+                )
+                .enter()
+            } else {
+                None
+            };
+            let result = kernel32::misc::InterlockedFlushSList(sys, ListHead);
+            if let Some(mut __trace_record) = __trace_record {
+                __trace_record.exit(&result);
+            }
+            result.into()
+        }
+    }
     pub unsafe fn InterlockedIncrement(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
         use kernel32::sync::interlocked::*;
         unsafe {
@@ -6884,7 +6907,7 @@ mod wrappers {
         }
     }
 }
-const SHIMS: [Shim; 249usize] = [
+const SHIMS: [Shim; 250usize] = [
     Shim {
         name: "AcquireSRWLockExclusive",
         func: Handler::Sync(wrappers::AcquireSRWLockExclusive),
@@ -7444,6 +7467,10 @@ const SHIMS: [Shim; 249usize] = [
     Shim {
         name: "InterlockedDecrement",
         func: Handler::Sync(wrappers::InterlockedDecrement),
+    },
+    Shim {
+        name: "InterlockedFlushSList",
+        func: Handler::Sync(wrappers::InterlockedFlushSList),
     },
     Shim {
         name: "InterlockedIncrement",
