@@ -10,7 +10,7 @@ memory = { workspace = true }
 pe = { workspace = true }
 win32-winapi = { workspace = true }
 
-chrono = "0.4.38"
+chrono = { workspace = true }
 
 serde = { version = "1.0", optional = true, features = ["derive"] }
 tsify = { workspace = true, optional = true }

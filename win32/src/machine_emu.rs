@@ -1060,7 +1060,7 @@ mod tests {
             unreachable!()
         }
 
-        fn system_time(&self) -> chrono::DateTime<chrono::Local> {
+        fn system_time(&self) -> chrono::DateTime<chrono::FixedOffset> {
             unreachable!()
         }
 
