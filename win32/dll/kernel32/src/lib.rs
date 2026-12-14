@@ -32,3 +32,17 @@ pub use state::{KernelObject, KernelObjectsMethods, State, get_state};
 pub use sync::{event::HEVENT, wait::wait_for_events};
 pub use thread::{Thread, create_thread, current_thread, teb_mut};
 pub use time::{FILETIME, Sleep};
+
+#[cfg(test)]
+mod tests {
+    use super::DLL;
+
+    #[test]
+    fn exports_precise_system_time() {
+        assert!(
+            DLL.shims
+                .iter()
+                .any(|shim| shim.name == "GetSystemTimePreciseAsFileTime")
+        );
+    }
+}
