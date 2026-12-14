@@ -291,6 +291,18 @@ impl MachineX<Emulator> {
         self.emu.host_calls
     }
 
+    pub fn instruction_count(&self) -> usize {
+        self.emu.x86.instr_count
+    }
+
+    pub fn instruction_pointer(&self) -> Option<u32> {
+        self.emu
+            .x86
+            .cpus
+            .get(self.emu.x86.cur_cpu)
+            .map(|cpu| cpu.regs.eip)
+    }
+
     pub fn bulk_memory_work(&self) -> usize {
         self.emu.x86.bulk_memory_work()
     }
@@ -1010,13 +1022,14 @@ mod tests {
 
         while machine.run() {}
 
-        assert!(machine.emu.x86.instr_count >= 3);
+        assert!(machine.instruction_count() >= 3);
+        assert_eq!(machine.instruction_pointer(), Some(0x1_0000));
         assert_eq!(
             machine.emu.status,
             Status::Error {
                 message: format!(
                     "guest instruction limit reached at {}",
-                    machine.emu.x86.instr_count
+                    machine.instruction_count()
                 )
             }
         );
