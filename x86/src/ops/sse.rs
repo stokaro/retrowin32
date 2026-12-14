@@ -461,6 +461,30 @@ pub fn cvtsi2sd_xmm_rm32(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
     );
 }
 
+/// `cvttsd2si r32,xmm/m64`: truncate one scalar double to a signed doubleword.
+pub fn cvttsd2si_r32_xmmm64(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let bits = match instruction.op1_kind() {
+        OpKind::Register => cpu.regs.get128(instruction.op1_register()) as u64,
+        OpKind::Memory => {
+            let address = x86_addr(cpu, instruction);
+            if mem.is_oob::<u64>(address) {
+                cpu.err(format!("oob at {address:x}+8"));
+                return;
+            }
+            mem.get_pod::<u64>(address)
+        }
+        _ => unreachable!(),
+    };
+    let value = f64::from_bits(bits).trunc();
+    let result =
+        if value.is_finite() && value >= f64::from(i32::MIN) && value <= f64::from(i32::MAX) {
+            value as i32
+        } else {
+            i32::MIN
+        };
+    cpu.regs.set32(instruction.op0_register(), result as u32);
+}
+
 /// `addsd xmm,xmm/m64`: add one scalar double and preserve the upper half.
 pub fn addsd_xmm_xmmm64(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
     let source = match instruction.op1_kind() {
@@ -1073,6 +1097,67 @@ mod tests {
         cvtsi2sd_xmm_rm32(&mut cpu, Mem::from_slice(&bytes), &instruction);
 
         assert_eq!(cpu.state, crate::x86::CPUState::Error("oob at 8+4".into()));
+    }
+
+    #[test]
+    fn cvttsd2si_truncates_signed_register_values() {
+        let bytes = [0xF2, 0x0F, 0x2C, 0xC1]; // cvttsd2si eax,xmm1
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+
+        for (value, expected) in [(3.75_f64, 3_i32), (-3.75_f64, -3_i32)] {
+            cpu.regs.set128(Register::XMM1, u128::from(value.to_bits()));
+            cvttsd2si_r32_xmmm64(&mut cpu, Mem::from_slice(&bytes), &instruction);
+            assert_eq!(cpu.regs.get32(Register::EAX), expected as u32);
+        }
+    }
+
+    #[test]
+    fn cvttsd2si_returns_the_indefinite_integer_for_invalid_values() {
+        let bytes = [0xF2, 0x0F, 0x2C, 0xC1]; // cvttsd2si eax,xmm1
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+
+        for value in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            2_147_483_648.0,
+            -2_147_483_649.0,
+        ] {
+            cpu.regs.set128(Register::XMM1, u128::from(value.to_bits()));
+            cvttsd2si_r32_xmmm64(&mut cpu, Mem::from_slice(&bytes), &instruction);
+            assert_eq!(cpu.regs.get32(Register::EAX), i32::MIN as u32);
+        }
+    }
+
+    #[test]
+    fn cvttsd2si_reads_a_bounded_memory_operand() {
+        let mut bytes = vec![0; 24];
+        bytes[..8].copy_from_slice(&[0xF2, 0x0F, 0x2C, 0x05, 0x10, 0, 0, 0]);
+        bytes[16..24].copy_from_slice(&(-2.75_f64).to_bits().to_le_bytes());
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+
+        cvttsd2si_r32_xmmm64(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(cpu.regs.get32(Register::EAX), (-2_i32) as u32);
+        assert_eq!(cpu.state, crate::x86::CPUState::Running);
+    }
+
+    #[test]
+    fn cvttsd2si_rejects_an_out_of_bounds_memory_operand() {
+        let bytes = [0xF2, 0x0F, 0x2C, 0x05, 0x08, 0, 0, 0];
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+
+        cvttsd2si_r32_xmmm64(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(cpu.state, crate::x86::CPUState::Error("oob at 8+8".into()));
     }
 
     #[test]
