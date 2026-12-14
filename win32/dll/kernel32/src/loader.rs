@@ -557,3 +557,13 @@ pub fn find_module_range(sys: &dyn System, dll: &str) -> Option<std::ops::Range<
         .find(|module| module.name == dll_name)?;
     Some(module.image_base..module.image_base.checked_add(module.image_size)?)
 }
+
+/// Return the module and relative virtual address containing a guest address.
+pub fn module_location(sys: &dyn System, address: u32) -> Option<(String, u32)> {
+    let state = get_state(sys);
+    state.modules.values().find_map(|module| {
+        let end = module.image_base.checked_add(module.image_size)?;
+        (address >= module.image_base && address < end)
+            .then(|| (module.name.clone(), address - module.image_base))
+    })
+}

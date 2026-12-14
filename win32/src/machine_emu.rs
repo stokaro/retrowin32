@@ -303,6 +303,10 @@ impl MachineX<Emulator> {
             .map(|cpu| cpu.regs.eip)
     }
 
+    pub fn module_location(&self, address: u32) -> Option<(String, u32)> {
+        kernel32::loader::module_location(self, address)
+    }
+
     pub fn bulk_memory_work(&self) -> usize {
         self.emu.x86.bulk_memory_work()
     }
@@ -1281,6 +1285,9 @@ mod tests {
                 .unwrap()
                 .contains(&export)
         );
+        let (module_name, relative_address) = machine.module_location(export).unwrap();
+        assert_eq!(module_name, "retrowin32_test.dll");
+        assert_eq!(relative_address, export - module);
 
         machine.start_guest_call(callback, vec![0x158]).unwrap();
         run_bounded(&mut machine);
