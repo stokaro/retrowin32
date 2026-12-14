@@ -86,7 +86,7 @@ pub fn IsProcessorFeaturePresent(sys: &dyn System, feature: Result<ProcessorFeat
 
 #[win32_derive::dllexport]
 pub fn IsDebuggerPresent(sys: &dyn System) -> bool {
-    true // Might cause a binary to log info via the debug API? Not sure.
+    false
 }
 
 #[win32_derive::dllexport]

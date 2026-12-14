@@ -110,6 +110,14 @@ pub fn adc_rm32_imm8(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
 }
 
 /// adc: Add With Carry
+pub fn adc_rm32_imm32(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
+    let y = instr.immediate32();
+    let carry = cpu.flags.contains(Flags::CF);
+    let x = rm32(cpu, mem, instr);
+    x.set(addc(x.get(), y, carry as u32, &mut cpu.flags));
+}
+
+/// adc: Add With Carry
 pub fn adc_rm16_imm8(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
     let y = instr.immediate8to16() as u16;
     let carry = cpu.flags.contains(Flags::CF);
@@ -147,6 +155,7 @@ pub fn xadd_rm32_r32(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iced_x86::{Decoder, DecoderOptions, Register};
 
     #[test]
     fn test_addc() {
@@ -196,5 +205,21 @@ mod tests {
         expect_add(0x80, 0x00, true, "81 PF SF");
         expect_add(0x80, 0x80, false, "00 CF PF ZF OF");
         expect_add(0x80, 0x80, true, "01 CF OF");
+    }
+
+    #[test]
+    fn adc_rm32_imm32_adds_the_immediate_and_carry() {
+        let bytes = [0x81, 0xD3, 0xB9, 0x79, 0x37, 0x9E]; // adc ebx,9E3779B9h
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs.set32(Register::EBX, 0x61C8_8646);
+        cpu.flags.insert(Flags::CF);
+
+        adc_rm32_imm32(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(cpu.regs.get32(Register::EBX), 0);
+        assert!(cpu.flags.contains(Flags::CF));
+        assert!(cpu.flags.contains(Flags::ZF));
     }
 }

@@ -344,8 +344,13 @@ async fn init_module(
         let hInstance = image_base;
         let fdwReason = 1u32; // DLL_PROCESS_ATTACH
         let lpvReserved = 0u32;
-        sys.call_x86(entry_point, vec![hInstance, fdwReason, lpvReserved])
+        let attached = sys
+            .call_x86(entry_point, vec![hInstance, fdwReason, lpvReserved])
             .await;
+        if attached == 0 {
+            get_state(sys).modules.remove(&hmodule);
+            anyhow::bail!("DLL process-attach entry point returned false");
+        }
     }
 
     Ok(hmodule)
@@ -551,4 +556,14 @@ pub fn find_module_range(sys: &dyn System, dll: &str) -> Option<std::ops::Range<
         .values()
         .find(|module| module.name == dll_name)?;
     Some(module.image_base..module.image_base.checked_add(module.image_size)?)
+}
+
+/// Return the module and relative virtual address containing a guest address.
+pub fn module_location(sys: &dyn System, address: u32) -> Option<(String, u32)> {
+    let state = get_state(sys);
+    state.modules.values().find_map(|module| {
+        let end = module.image_base.checked_add(module.image_size)?;
+        (address >= module.image_base && address < end)
+            .then(|| (module.name.clone(), address - module.image_base))
+    })
 }

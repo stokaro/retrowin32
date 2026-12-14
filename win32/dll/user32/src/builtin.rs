@@ -323,6 +323,28 @@ mod wrappers {
             result.into()
         }
     }
+    pub unsafe fn CloseClipboard(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
+        use user32::clipboard::*;
+        unsafe {
+            let mem = sys.mem().detach();
+            let __trace_record = if trace::enabled("user32/clipboard") {
+                trace::Record::new(
+                    user32::clipboard::CloseClipboard_pos,
+                    "user32/clipboard",
+                    "CloseClipboard",
+                    &[],
+                )
+                .enter()
+            } else {
+                None
+            };
+            let result = user32::clipboard::CloseClipboard(sys);
+            if let Some(mut __trace_record) = __trace_record {
+                __trace_record.exit(&result);
+            }
+            result.into()
+        }
+    }
     pub unsafe fn CopyRect(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
         use user32::rect::*;
         unsafe {
@@ -905,6 +927,28 @@ mod wrappers {
                 None
             };
             let result = user32::paint::DrawTextW(sys, hDC, lpString, nCount, lpRect, uFormat);
+            if let Some(mut __trace_record) = __trace_record {
+                __trace_record.exit(&result);
+            }
+            result.into()
+        }
+    }
+    pub unsafe fn EmptyClipboard(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
+        use user32::clipboard::*;
+        unsafe {
+            let mem = sys.mem().detach();
+            let __trace_record = if trace::enabled("user32/clipboard") {
+                trace::Record::new(
+                    user32::clipboard::EmptyClipboard_pos,
+                    "user32/clipboard",
+                    "EmptyClipboard",
+                    &[],
+                )
+                .enter()
+            } else {
+                None
+            };
+            let result = user32::clipboard::EmptyClipboard(sys);
             if let Some(mut __trace_record) = __trace_record {
                 __trace_record.exit(&result);
             }
@@ -2811,6 +2855,29 @@ mod wrappers {
             result.into()
         }
     }
+    pub unsafe fn OpenClipboard(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
+        use user32::clipboard::*;
+        unsafe {
+            let mem = sys.mem().detach();
+            let _owner = <HWND>::from_stack(mem, stack_args + 0u32);
+            let __trace_record = if trace::enabled("user32/clipboard") {
+                trace::Record::new(
+                    user32::clipboard::OpenClipboard_pos,
+                    "user32/clipboard",
+                    "OpenClipboard",
+                    &[("owner", &_owner)],
+                )
+                .enter()
+            } else {
+                None
+            };
+            let result = user32::clipboard::OpenClipboard(sys, _owner);
+            if let Some(mut __trace_record) = __trace_record {
+                __trace_record.exit(&result);
+            }
+            result.into()
+        }
+    }
     pub unsafe fn PeekMessageA(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
         use user32::message::*;
         unsafe {
@@ -3433,6 +3500,30 @@ mod wrappers {
                 None
             };
             let result = user32::wndclass::SetClassLongA(sys, hWnd, nIndex, dwNewLong);
+            if let Some(mut __trace_record) = __trace_record {
+                __trace_record.exit(&result);
+            }
+            result.into()
+        }
+    }
+    pub unsafe fn SetClipboardData(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
+        use user32::clipboard::*;
+        unsafe {
+            let mem = sys.mem().detach();
+            let format = <u32>::from_stack(mem, stack_args + 0u32);
+            let handle = <u32>::from_stack(mem, stack_args + 4u32);
+            let __trace_record = if trace::enabled("user32/clipboard") {
+                trace::Record::new(
+                    user32::clipboard::SetClipboardData_pos,
+                    "user32/clipboard",
+                    "SetClipboardData",
+                    &[("format", &format), ("handle", &handle)],
+                )
+                .enter()
+            } else {
+                None
+            };
+            let result = user32::clipboard::SetClipboardData(sys, format, handle);
             if let Some(mut __trace_record) = __trace_record {
                 __trace_record.exit(&result);
             }
@@ -4281,7 +4372,7 @@ mod wrappers {
         }
     }
 }
-const SHIMS: [Shim; 152usize] = [
+const SHIMS: [Shim; 156usize] = [
     Shim {
         name: "AdjustWindowRect",
         func: Handler::Sync(wrappers::AdjustWindowRect),
@@ -4325,6 +4416,10 @@ const SHIMS: [Shim; 152usize] = [
     Shim {
         name: "ClientToScreen",
         func: Handler::Sync(wrappers::ClientToScreen),
+    },
+    Shim {
+        name: "CloseClipboard",
+        func: Handler::Sync(wrappers::CloseClipboard),
     },
     Shim {
         name: "CopyRect",
@@ -4389,6 +4484,10 @@ const SHIMS: [Shim; 152usize] = [
     Shim {
         name: "DrawTextW",
         func: Handler::Sync(wrappers::DrawTextW),
+    },
+    Shim {
+        name: "EmptyClipboard",
+        func: Handler::Sync(wrappers::EmptyClipboard),
     },
     Shim {
         name: "EnableMenuItem",
@@ -4683,6 +4782,10 @@ const SHIMS: [Shim; 152usize] = [
         func: Handler::Sync(wrappers::OemToCharA),
     },
     Shim {
+        name: "OpenClipboard",
+        func: Handler::Sync(wrappers::OpenClipboard),
+    },
+    Shim {
         name: "PeekMessageA",
         func: Handler::Sync(wrappers::PeekMessageA),
     },
@@ -4769,6 +4872,10 @@ const SHIMS: [Shim; 152usize] = [
     Shim {
         name: "SetClassLongA",
         func: Handler::Sync(wrappers::SetClassLongA),
+    },
+    Shim {
+        name: "SetClipboardData",
+        func: Handler::Sync(wrappers::SetClipboardData),
     },
     Shim {
         name: "SetCursor",

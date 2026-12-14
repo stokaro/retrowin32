@@ -100,6 +100,14 @@ pub fn GetSystemTimeAsFileTime(sys: &dyn System, lpSystemTimeAsFileTime: Option<
 }
 
 #[win32_derive::dllexport]
+pub fn GetSystemTimePreciseAsFileTime(
+    sys: &dyn System,
+    lpSystemTimeAsFileTime: Option<&mut FILETIME>,
+) {
+    GetSystemTimeAsFileTime(sys, lpSystemTimeAsFileTime);
+}
+
+#[win32_derive::dllexport]
 pub fn GetSystemTime(sys: &dyn System, lpSystemTime: Option<&mut SYSTEMTIME>) {
     let date_time = sys.host().system_time().to_utc();
     *lpSystemTime.unwrap() = SYSTEMTIME::from_chrono(&date_time);

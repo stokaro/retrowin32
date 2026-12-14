@@ -30,6 +30,9 @@ members = [
   "win32/dll/winmm",
 ]
 
+[workspace.package]
+license = "Apache-2.0"
+
 [workspace.dependencies]
 memory = { path = "memory" }
 pe = { path = "pe" }

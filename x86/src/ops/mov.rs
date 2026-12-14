@@ -256,6 +256,14 @@ mod tests {
     use super::*;
     use iced_x86::{Decoder, DecoderOptions};
 
+    fn execute(bytes: &[u8], cpu: &mut CPU, memory: &mut [u8]) {
+        let mut decoder = Decoder::with_ip(32, bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let operation =
+            crate::ops::decode(&instruction).unwrap_or_else(|| panic!("missing {instruction}"));
+        operation.execute(cpu, Mem::from_slice(memory));
+    }
+
     fn flags(bits: u8) -> Flags {
         let mut flags = Flags::empty();
         for (bit, flag) in [Flags::CF, Flags::PF, Flags::ZF, Flags::SF, Flags::OF]
@@ -316,6 +324,26 @@ mod tests {
                 };
                 assert_eq!(cpu.regs.get32(Register::EAX), expected);
             }
+        }
+    }
+
+    #[test]
+    fn out_of_bounds_integer_operands_stop_without_panicking_or_writing() {
+        for bytes in [
+            &[0x89, 0x08][..],       // mov [eax], ecx
+            &[0x66, 0x89, 0x08][..], // mov [eax], cx
+            &[0x8A, 0x08][..],       // mov cl, [eax]
+            &[0x66, 0x8B, 0x08][..], // mov cx, [eax]
+        ] {
+            let mut cpu = CPU::default();
+            cpu.regs.set32(Register::EAX, 8);
+            cpu.regs.set32(Register::ECX, 0x1122_3344);
+            let mut memory = [0xA5; 8];
+
+            execute(bytes, &mut cpu, &mut memory);
+
+            assert_eq!(cpu.state, crate::x86::CPUState::Error("oob at 8".into()));
+            assert_eq!(memory, [0xA5; 8]);
         }
     }
 }

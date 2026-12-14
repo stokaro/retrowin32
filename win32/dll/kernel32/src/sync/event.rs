@@ -1,6 +1,6 @@
 use crate::{KernelObject, KernelObjectsMethods, get_state};
 use win32_system::{Event, System};
-use win32_winapi::HANDLE;
+use win32_winapi::{ERROR, HANDLE};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct HEVENTT;
@@ -47,16 +47,33 @@ pub fn CreateEventA(
 
 #[win32_derive::dllexport]
 pub fn SetEvent(sys: &dyn System, hEvent: HEVENT) -> bool {
-    get_state(sys).objects.get_event(hEvent).unwrap().signal();
+    let state = get_state(sys);
+    let Some(event) = state.objects.get_event(hEvent) else {
+        sys.set_last_error(ERROR::INVALID_HANDLE);
+        return false;
+    };
+    event.signal();
     true
 }
 
 #[win32_derive::dllexport]
 pub fn ResetEvent(sys: &dyn System, hEvent: HEVENT) -> bool {
-    todo!()
+    let state = get_state(sys);
+    let Some(event) = state.objects.get_event(hEvent) else {
+        sys.set_last_error(ERROR::INVALID_HANDLE);
+        return false;
+    };
+    event.reset();
+    true
 }
 
 #[win32_derive::dllexport]
 pub fn PulseEvent(sys: &dyn System, hEvent: HEVENT) -> bool {
-    todo!()
+    let state = get_state(sys);
+    let Some(event) = state.objects.get_event(hEvent) else {
+        sys.set_last_error(ERROR::INVALID_HANDLE);
+        return false;
+    };
+    event.pulse();
+    true
 }

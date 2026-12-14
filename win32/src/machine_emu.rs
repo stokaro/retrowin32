@@ -243,6 +243,19 @@ pub struct Emulator {
 
 pub type Machine = MachineX<Emulator>;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GuestRegisters {
+    pub eax: u32,
+    pub ebx: u32,
+    pub ecx: u32,
+    pub edx: u32,
+    pub esi: u32,
+    pub edi: u32,
+    pub esp: u32,
+    pub ebp: u32,
+    pub eip: u32,
+}
+
 impl MachineX<Emulator> {
     pub fn new(host: Box<dyn host::Host>) -> Self {
         Self::with_limits(host, MachineLimits::default())
@@ -289,6 +302,37 @@ impl MachineX<Emulator> {
 
     pub fn host_call_count(&self) -> usize {
         self.emu.host_calls
+    }
+
+    pub fn instruction_count(&self) -> usize {
+        self.emu.x86.instr_count
+    }
+
+    pub fn instruction_pointer(&self) -> Option<u32> {
+        self.emu
+            .x86
+            .cpus
+            .get(self.emu.x86.cur_cpu)
+            .map(|cpu| cpu.regs.eip)
+    }
+
+    pub fn guest_registers(&self) -> Option<GuestRegisters> {
+        let cpu = self.emu.x86.cpus.get(self.emu.x86.cur_cpu)?;
+        Some(GuestRegisters {
+            eax: cpu.regs.get32(x86::Register::EAX),
+            ebx: cpu.regs.get32(x86::Register::EBX),
+            ecx: cpu.regs.get32(x86::Register::ECX),
+            edx: cpu.regs.get32(x86::Register::EDX),
+            esi: cpu.regs.get32(x86::Register::ESI),
+            edi: cpu.regs.get32(x86::Register::EDI),
+            esp: cpu.regs.get32(x86::Register::ESP),
+            ebp: cpu.regs.get32(x86::Register::EBP),
+            eip: cpu.regs.eip,
+        })
+    }
+
+    pub fn module_location(&self, address: u32) -> Option<(String, u32)> {
+        kernel32::loader::module_location(self, address)
     }
 
     pub fn bulk_memory_work(&self) -> usize {
@@ -450,6 +494,14 @@ impl MachineX<Emulator> {
         let memory = self.memory.mem();
         let end = checked_guest_range(memory.len(), address, length)?;
         Ok(memory.slice(address..end).to_vec())
+    }
+
+    /// Size of a live allocation in the guest process heap.
+    pub fn guest_allocation_size(&self, address: u32) -> Option<usize> {
+        self.memory
+            .process_heap
+            .size(self.memory.mem(), address)
+            .map(|size| size as usize)
     }
 
     /// Replace bytes in an already allocated guest range.
@@ -1010,13 +1062,15 @@ mod tests {
 
         while machine.run() {}
 
-        assert!(machine.emu.x86.instr_count >= 3);
+        assert!(machine.instruction_count() >= 3);
+        assert_eq!(machine.instruction_pointer(), Some(0x1_0000));
+        assert_eq!(machine.guest_registers().unwrap().eip, 0x1_0000);
         assert_eq!(
             machine.emu.status,
             Status::Error {
                 message: format!(
                     "guest instruction limit reached at {}",
-                    machine.emu.x86.instr_count
+                    machine.instruction_count()
                 )
             }
         );
@@ -1268,6 +1322,9 @@ mod tests {
                 .unwrap()
                 .contains(&export)
         );
+        let (module_name, relative_address) = machine.module_location(export).unwrap();
+        assert_eq!(module_name, "retrowin32_test.dll");
+        assert_eq!(relative_address, export - module);
 
         machine.start_guest_call(callback, vec![0x158]).unwrap();
         run_bounded(&mut machine);

@@ -36,15 +36,19 @@ pub fn rm64_x(
 /// but it turns out that memory accesses can be unaligned and Rust does not allow
 /// references to unaligned memory.  It turns out a lot easier to not need to worry
 /// about lifetimes anyway.
-pub struct Arg<T>(*mut T);
+pub struct Arg<T>(Option<*mut T>);
 
-impl<T> Arg<T> {
+impl<T: Copy + Default> Arg<T> {
     pub fn get(&self) -> T {
-        unsafe { std::ptr::read_unaligned(self.0) }
+        self.0
+            .map(|ptr| unsafe { std::ptr::read_unaligned(ptr) })
+            .unwrap_or_default()
     }
 
     pub fn set(&self, val: T) {
-        unsafe { std::ptr::write_unaligned(self.0, val) }
+        if let Some(ptr) = self.0 {
+            unsafe { std::ptr::write_unaligned(ptr, val) }
+        }
     }
 }
 
@@ -52,11 +56,15 @@ pub fn rm32<'a>(cpu: &'a mut CPU, mem: Mem, instr: &iced_x86::Instruction) -> Ar
     match instr.op0_kind() {
         iced_x86::OpKind::Register => {
             let reg = instr.op0_register();
-            Arg(cpu.regs.get32_mut(reg))
+            Arg(Some(cpu.regs.get32_mut(reg)))
         }
         iced_x86::OpKind::Memory => {
             let addr = x86_addr(cpu, instr);
-            Arg(mem.get_ptr_mut::<u32>(addr))
+            if mem.is_oob::<u32>(addr) {
+                cpu.err(format!("oob at {addr:x}"));
+                return Arg(None);
+            }
+            Arg(Some(mem.get_ptr_mut::<u32>(addr)))
         }
         _ => unimplemented!(),
     }
@@ -66,11 +74,15 @@ pub fn rm16<'a>(cpu: &'a mut CPU, mem: Mem, instr: &iced_x86::Instruction) -> Ar
     match instr.op0_kind() {
         iced_x86::OpKind::Register => {
             let reg = instr.op0_register();
-            Arg(cpu.regs.get16_mut(reg))
+            Arg(Some(cpu.regs.get16_mut(reg)))
         }
         iced_x86::OpKind::Memory => {
             let addr = x86_addr(cpu, instr);
-            Arg(mem.get_ptr_mut::<u16>(addr))
+            if mem.is_oob::<u16>(addr) {
+                cpu.err(format!("oob at {addr:x}"));
+                return Arg(None);
+            }
+            Arg(Some(mem.get_ptr_mut::<u16>(addr)))
         }
         _ => unimplemented!(),
     }
@@ -80,15 +92,15 @@ pub fn rm8<'a>(cpu: &'a mut CPU, mem: Mem, instr: &iced_x86::Instruction) -> Arg
     match instr.op0_kind() {
         iced_x86::OpKind::Register => {
             let reg = instr.op0_register();
-            Arg(cpu.regs.get8_mut(reg))
+            Arg(Some(cpu.regs.get8_mut(reg)))
         }
         iced_x86::OpKind::Memory => {
-            let mut addr = x86_addr(cpu, instr);
+            let addr = x86_addr(cpu, instr);
             if mem.is_oob::<u8>(addr) {
                 cpu.err(format!("oob at {addr:x}"));
-                addr = 0;
+                return Arg(None);
             }
-            Arg(mem.get_ptr_mut::<u8>(addr))
+            Arg(Some(mem.get_ptr_mut::<u8>(addr)))
         }
         _ => unimplemented!(),
     }
@@ -112,7 +124,14 @@ pub fn op1_rm32(cpu: &mut CPU, mem: Mem, instr: &iced_x86::Instruction) -> u32 {
 pub fn op1_rm16(cpu: &mut CPU, mem: Mem, instr: &iced_x86::Instruction) -> u16 {
     match instr.op1_kind() {
         iced_x86::OpKind::Register => cpu.regs.get16(instr.op1_register()),
-        iced_x86::OpKind::Memory => mem.get_pod::<u16>(x86_addr(cpu, instr)),
+        iced_x86::OpKind::Memory => {
+            let addr = x86_addr(cpu, instr);
+            if mem.is_oob::<u16>(addr) {
+                cpu.err(format!("oob at {addr:x}"));
+                return 0;
+            }
+            mem.get_pod::<u16>(addr)
+        }
         _ => unreachable!(),
     }
 }
@@ -120,7 +139,14 @@ pub fn op1_rm16(cpu: &mut CPU, mem: Mem, instr: &iced_x86::Instruction) -> u16 {
 pub fn op1_rm8(cpu: &mut CPU, mem: Mem, instr: &iced_x86::Instruction) -> u8 {
     match instr.op1_kind() {
         iced_x86::OpKind::Register => cpu.regs.get8(instr.op1_register()),
-        iced_x86::OpKind::Memory => mem.get_pod::<u8>(x86_addr(cpu, instr)),
+        iced_x86::OpKind::Memory => {
+            let addr = x86_addr(cpu, instr);
+            if mem.is_oob::<u8>(addr) {
+                cpu.err(format!("oob at {addr:x}"));
+                return 0;
+            }
+            mem.get_pod::<u8>(addr)
+        }
         _ => unreachable!(),
     }
 }

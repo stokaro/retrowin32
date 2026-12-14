@@ -174,10 +174,17 @@ impl ImageView<'_> {
             let size = usize::try_from(read_u32(header, 4))
                 .map_err(|_| anyhow::anyhow!("base relocation block is too large"))?;
             if page == 0 {
-                ensure!(
-                    table[offset..].iter().all(|byte| *byte == 0),
-                    "base relocation sentinel has nonzero trailing data"
-                );
+                if size == 0 {
+                    ensure!(
+                        table[offset..].iter().all(|byte| *byte == 0),
+                        "zero relocation sentinel has nonzero trailing data"
+                    );
+                } else {
+                    ensure!(
+                        size == 8,
+                        "base relocation sentinel has size {size}, expected 8"
+                    );
+                }
                 return Ok(());
             }
             ensure!(
@@ -383,6 +390,12 @@ mod tests {
     #[test]
     fn accepts_a_bounded_import_and_relocation_image() {
         validate(&fixture()).unwrap();
+
+        let mut bytes = fixture();
+        put_u32(&mut bytes, OPTIONAL_OFFSET + 96 + 44, 20);
+        put_u32(&mut bytes, 0x30c, 0);
+        put_u32(&mut bytes, 0x310, 8);
+        validate(&bytes).unwrap();
     }
 
     #[test]
@@ -424,6 +437,15 @@ mod tests {
         assert_eq!(
             validate(&bytes).unwrap_err().to_string(),
             "base relocation target is outside the mapped image"
+        );
+
+        let mut bytes = fixture();
+        put_u32(&mut bytes, OPTIONAL_OFFSET + 96 + 44, 20);
+        put_u32(&mut bytes, 0x30c, 0);
+        put_u32(&mut bytes, 0x310, 12);
+        assert_eq!(
+            validate(&bytes).unwrap_err().to_string(),
+            "base relocation sentinel has size 12, expected 8"
         );
     }
 }
