@@ -49,6 +49,11 @@ pub struct State {
 
     pub modules: HashMap<HMODULE, Module>,
 
+    /// Cleanup callbacks registered for fiber-local slots. The emulator uses
+    /// the current thread's TEB for both TLS and FLS values, while retaining
+    /// the distinct FLS callback contract.
+    pub fls_callbacks: HashMap<u32, u32>,
+
     // There is a collection of handle types that are all from the same key space,
     // because they can be passed to the various Wait functions.
     pub objects: Handles<HANDLE<()>, KernelObject>,

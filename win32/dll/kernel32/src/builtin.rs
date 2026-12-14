@@ -1242,6 +1242,106 @@ mod wrappers {
             result.into()
         }
     }
+    pub unsafe fn FlsAlloc(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
+        use kernel32::thread::*;
+        unsafe {
+            let mem = sys.mem().detach();
+            let lpCallback = <u32>::from_stack(mem, stack_args + 0u32);
+            let __trace_record = if trace::enabled("kernel32/thread") {
+                trace::Record::new(
+                    kernel32::thread::FlsAlloc_pos,
+                    "kernel32/thread",
+                    "FlsAlloc",
+                    &[("lpCallback", &lpCallback)],
+                )
+                .enter()
+            } else {
+                None
+            };
+            let result = kernel32::thread::FlsAlloc(sys, lpCallback);
+            if let Some(mut __trace_record) = __trace_record {
+                __trace_record.exit(&result);
+            }
+            result.into()
+        }
+    }
+    pub unsafe fn FlsFree(
+        sys: &mut dyn System,
+        stack_args: u32,
+    ) -> ::std::pin::Pin<Box<dyn ::std::future::Future<Output = ABIReturn> + '_>> {
+        use kernel32::thread::*;
+        unsafe {
+            let mem = sys.mem().detach();
+            let dwFlsIndex = <u32>::from_stack(mem, stack_args + 0u32);
+            let __trace_record = if trace::enabled("kernel32/thread") {
+                trace::Record::new(
+                    kernel32::thread::FlsFree_pos,
+                    "kernel32/thread",
+                    "FlsFree",
+                    &[("dwFlsIndex", &dwFlsIndex)],
+                )
+                .enter()
+            } else {
+                None
+            };
+            let sys = sys as *mut dyn System;
+            Box::pin(async move {
+                let sys = &mut *sys;
+                let result = kernel32::thread::FlsFree(sys, dwFlsIndex).await;
+                if let Some(mut __trace_record) = __trace_record {
+                    __trace_record.exit(&result);
+                }
+                result.into()
+            })
+        }
+    }
+    pub unsafe fn FlsGetValue(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
+        use kernel32::thread::*;
+        unsafe {
+            let mem = sys.mem().detach();
+            let dwFlsIndex = <u32>::from_stack(mem, stack_args + 0u32);
+            let __trace_record = if trace::enabled("kernel32/thread") {
+                trace::Record::new(
+                    kernel32::thread::FlsGetValue_pos,
+                    "kernel32/thread",
+                    "FlsGetValue",
+                    &[("dwFlsIndex", &dwFlsIndex)],
+                )
+                .enter()
+            } else {
+                None
+            };
+            let result = kernel32::thread::FlsGetValue(sys, dwFlsIndex);
+            if let Some(mut __trace_record) = __trace_record {
+                __trace_record.exit(&result);
+            }
+            result.into()
+        }
+    }
+    pub unsafe fn FlsSetValue(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
+        use kernel32::thread::*;
+        unsafe {
+            let mem = sys.mem().detach();
+            let dwFlsIndex = <u32>::from_stack(mem, stack_args + 0u32);
+            let lpFlsData = <u32>::from_stack(mem, stack_args + 4u32);
+            let __trace_record = if trace::enabled("kernel32/thread") {
+                trace::Record::new(
+                    kernel32::thread::FlsSetValue_pos,
+                    "kernel32/thread",
+                    "FlsSetValue",
+                    &[("dwFlsIndex", &dwFlsIndex), ("lpFlsData", &lpFlsData)],
+                )
+                .enter()
+            } else {
+                None
+            };
+            let result = kernel32::thread::FlsSetValue(sys, dwFlsIndex, lpFlsData);
+            if let Some(mut __trace_record) = __trace_record {
+                __trace_record.exit(&result);
+            }
+            result.into()
+        }
+    }
     pub unsafe fn FlushFileBuffers(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
         use kernel32::file::file::*;
         unsafe {
@@ -6907,7 +7007,7 @@ mod wrappers {
         }
     }
 }
-const SHIMS: [Shim; 250usize] = [
+const SHIMS: [Shim; 254usize] = [
     Shim {
         name: "AcquireSRWLockExclusive",
         func: Handler::Sync(wrappers::AcquireSRWLockExclusive),
@@ -7067,6 +7167,22 @@ const SHIMS: [Shim; 250usize] = [
     Shim {
         name: "FindResourceW",
         func: Handler::Sync(wrappers::FindResourceW),
+    },
+    Shim {
+        name: "FlsAlloc",
+        func: Handler::Sync(wrappers::FlsAlloc),
+    },
+    Shim {
+        name: "FlsFree",
+        func: Handler::Async(wrappers::FlsFree),
+    },
+    Shim {
+        name: "FlsGetValue",
+        func: Handler::Sync(wrappers::FlsGetValue),
+    },
+    Shim {
+        name: "FlsSetValue",
+        func: Handler::Sync(wrappers::FlsSetValue),
     },
     Shim {
         name: "FlushFileBuffers",
