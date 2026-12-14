@@ -545,6 +545,7 @@ const OP_TAB: [Option<OpImp>; 2553] = {
     tab[iced_x86::Code::Ucomisd_xmm_xmmm64 as usize] = Some(ucomisd_xmm_xmmm64);
     tab[iced_x86::Code::Comisd_xmm_xmmm64 as usize] = Some(comisd_xmm_xmmm64);
     tab[iced_x86::Code::Addsd_xmm_xmmm64 as usize] = Some(addsd_xmm_xmmm64);
+    tab[iced_x86::Code::Subsd_xmm_xmmm64 as usize] = Some(subsd_xmm_xmmm64);
     tab[iced_x86::Code::Mulsd_xmm_xmmm64 as usize] = Some(mulsd_xmm_xmmm64);
     tab[iced_x86::Code::Divsd_xmm_xmmm64 as usize] = Some(divsd_xmm_xmmm64);
     tab[iced_x86::Code::Movq_mm_mmm64 as usize] = Some(movq_mmm64_mmm64);
