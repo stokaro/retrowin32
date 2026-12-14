@@ -3,6 +3,7 @@ use crate::{fpu, registers::Flags, x86::CPU};
 use extended::Extended;
 use iced_x86::{Instruction, Register};
 use memory::{Extensions, ExtensionsMut, Mem};
+use std::num::FpCategory;
 
 /// finit: Initialize Floating-Point Unit
 pub fn finit(cpu: &mut CPU, _mem: Mem, _instr: &Instruction) {
@@ -454,6 +455,28 @@ pub fn ftst(cpu: &mut CPU, _mem: Mem, _instr: &Instruction) {
     fcom(cpu, x, 0.0);
 }
 
+/// fxam: Examine Floating-Point Value
+pub fn fxam(cpu: &mut CPU, _mem: Mem, _instr: &Instruction) {
+    let (category, negative) = if cpu.fpu.st_top == 8 {
+        (None, false)
+    } else {
+        let value = *cpu.fpu.st0();
+        (Some(value.classify()), value.is_sign_negative())
+    };
+    let (c3, c2, c0) = match category {
+        None => (true, false, true),
+        Some(FpCategory::Nan) => (false, false, true),
+        Some(FpCategory::Normal) => (false, true, false),
+        Some(FpCategory::Infinite) => (false, true, true),
+        Some(FpCategory::Zero) => (true, false, false),
+        Some(FpCategory::Subnormal) => (true, true, false),
+    };
+    cpu.fpu.status.set(fpu::Status::C3, c3);
+    cpu.fpu.status.set(fpu::Status::C2, c2);
+    cpu.fpu.status.set(fpu::Status::C1, negative);
+    cpu.fpu.status.set(fpu::Status::C0, c0);
+}
+
 /// fcom: Compare Floating-Point Values
 pub fn fcom_m64fp(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
     let x = *cpu.fpu.st0();
@@ -655,5 +678,40 @@ mod tests {
         assert!(cpu.fpu.status.contains(fpu::Status::C0));
         assert!(!cpu.fpu.status.contains(fpu::Status::C2));
         assert!(!cpu.fpu.status.contains(fpu::Status::C3));
+    }
+
+    #[test]
+    fn fxam_classifies_values_without_changing_the_stack() {
+        let bytes = [0xD9, 0xE5]; // fxam
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let cases = [
+            (1.0, fpu::Status::C2),
+            (-0.0, fpu::Status::C3 | fpu::Status::C1),
+            (f64::from_bits(1), fpu::Status::C3 | fpu::Status::C2),
+            (f64::INFINITY, fpu::Status::C2 | fpu::Status::C0),
+            (f64::NAN, fpu::Status::C0),
+        ];
+
+        for (value, expected) in cases {
+            let mut cpu = CPU::default();
+            cpu.fpu.push(value);
+            let top_before = cpu.fpu.st_top;
+            let value_before = cpu.fpu.st[top_before].to_bits();
+
+            fxam(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+            assert_eq!(cpu.fpu.st_top, top_before);
+            assert_eq!(cpu.fpu.st[top_before].to_bits(), value_before);
+            assert_eq!(cpu.fpu.status.bits(), expected.bits());
+        }
+
+        let mut cpu = CPU::default();
+        fxam(&mut cpu, Mem::from_slice(&bytes), &instruction);
+        assert_eq!(cpu.fpu.st_top, 8);
+        assert_eq!(
+            cpu.fpu.status.bits(),
+            (fpu::Status::C3 | fpu::Status::C0).bits()
+        );
     }
 }
