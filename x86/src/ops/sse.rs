@@ -514,6 +514,15 @@ pub fn ucomisd_xmm_xmmm64(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
     cpu.flags.remove(Flags::OF | Flags::SF);
 }
 
+/// `comisd xmm,xmm/m64`: compare scalar doubles and set integer flags.
+///
+/// COMISD and UCOMISD differ only in which NaNs raise an invalid-operation
+/// exception. This CPU model does not yet represent MXCSR exceptions, so their
+/// observable flags are identical here.
+pub fn comisd_xmm_xmmm64(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    ucomisd_xmm_xmmm64(cpu, mem, instruction);
+}
+
 /// `addsd xmm,xmm/m64`: add one scalar double and preserve the upper half.
 pub fn addsd_xmm_xmmm64(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
     let source = match instruction.op1_kind() {
@@ -1248,6 +1257,22 @@ mod tests {
         ucomisd_xmm_xmmm64(&mut cpu, Mem::from_slice(&bytes), &instruction);
 
         assert_eq!(cpu.state, crate::x86::CPUState::Error("oob at 8+8".into()));
+    }
+
+    #[test]
+    fn comisd_sets_unordered_flags_for_nan() {
+        let bytes = [0x66, 0x0F, 0x2F, 0xC1]; // comisd xmm0,xmm1
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs
+            .set128(Register::XMM0, u128::from(f64::NAN.to_bits()));
+        cpu.regs
+            .set128(Register::XMM1, u128::from(1.0_f64.to_bits()));
+
+        comisd_xmm_xmmm64(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert!(cpu.flags.contains(Flags::ZF | Flags::PF | Flags::CF));
     }
 
     #[test]
