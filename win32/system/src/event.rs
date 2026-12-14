@@ -29,4 +29,27 @@ impl Event {
         *self.signaled.lock().unwrap() = true;
         // TODO: wake up waiting host threads somehow.
     }
+
+    pub fn reset(&self) {
+        *self.signaled.lock().unwrap() = false;
+    }
+
+    pub fn pulse(&self) {
+        self.signal();
+        self.reset();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Event;
+
+    #[test]
+    fn pulse_leaves_event_reset() {
+        let event = Event::new(None, true, false);
+
+        event.pulse();
+
+        assert!(!*event.signaled.lock().unwrap());
+    }
 }

@@ -53,10 +53,12 @@ pub fn SetEvent(sys: &dyn System, hEvent: HEVENT) -> bool {
 
 #[win32_derive::dllexport]
 pub fn ResetEvent(sys: &dyn System, hEvent: HEVENT) -> bool {
-    todo!()
+    get_state(sys).objects.get_event(hEvent).unwrap().reset();
+    true
 }
 
 #[win32_derive::dllexport]
 pub fn PulseEvent(sys: &dyn System, hEvent: HEVENT) -> bool {
-    todo!()
+    get_state(sys).objects.get_event(hEvent).unwrap().pulse();
+    true
 }
