@@ -504,6 +504,12 @@ pub fn fcompp(cpu: &mut CPU, _mem: Mem, _instr: &Instruction) {
     cpu.fpu.pop();
 }
 
+/// fucom: Unordered Compare Floating-Point Values
+pub fn fucom_st0_sti(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
+    fcom_st0_sti(cpu, mem, instr);
+    // TODO: raise the invalid-arithmetic-operand exception when appropriate.
+}
+
 /// fucomp: Unordered Compare Floating-Point Values
 pub fn fucomp_st0_sti(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
     fcomp_st0_sti(cpu, mem, instr);
@@ -629,5 +635,25 @@ mod tests {
 
         assert_eq!(cpu.fpu.st_top, 7);
         assert_eq!(cpu.state, crate::x86::CPUState::Error("oob at 8+a".into()));
+    }
+
+    #[test]
+    fn fucom_compares_without_popping_the_stack() {
+        let bytes = [0xDD, 0xE1]; // fucom st0, st1
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.fpu.push(2.0);
+        cpu.fpu.push(1.0);
+        let stack_before = cpu.fpu.st;
+        let top_before = cpu.fpu.st_top;
+
+        fucom_st0_sti(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(cpu.fpu.st_top, top_before);
+        assert_eq!(cpu.fpu.st, stack_before);
+        assert!(cpu.fpu.status.contains(fpu::Status::C0));
+        assert!(!cpu.fpu.status.contains(fpu::Status::C2));
+        assert!(!cpu.fpu.status.contains(fpu::Status::C3));
     }
 }
