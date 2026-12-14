@@ -417,6 +417,28 @@ pub fn movq_xmmm64_xmm(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
     }
 }
 
+/// `cvtdq2pd xmm,xmm/m64`: convert two signed doublewords to packed doubles.
+pub fn cvtdq2pd_xmm_xmmm64(cpu: &mut CPU, mem: Mem, instruction: &Instruction) {
+    let source = match instruction.op1_kind() {
+        OpKind::Register => cpu.regs.get128(instruction.op1_register()) as u64,
+        OpKind::Memory => {
+            let address = x86_addr(cpu, instruction);
+            if mem.is_oob::<u64>(address) {
+                cpu.err(format!("oob at {address:x}+8"));
+                return;
+            }
+            mem.get_pod::<u64>(address)
+        }
+        _ => unreachable!(),
+    };
+    let low = f64::from(source as u32 as i32).to_bits();
+    let high = f64::from((source >> 32) as u32 as i32).to_bits();
+    cpu.regs.set128(
+        instruction.op0_register(),
+        u128::from(low) | (u128::from(high) << 64),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -867,5 +889,50 @@ mod tests {
         movq_xmmm64_xmm(&mut cpu, mem, &instruction);
 
         assert_eq!(mem.get_pod::<u64>(16), 0x0123_4567_89AB_CDEF);
+    }
+
+    #[test]
+    fn cvtdq2pd_converts_two_signed_register_lanes() {
+        let bytes = [0xF3, 0x0F, 0xE6, 0xC1]; // cvtdq2pd xmm0,xmm1
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.regs
+            .set128(Register::XMM1, u128::from(0x7FFF_FFFF_FFFF_FFFD_u64));
+
+        cvtdq2pd_xmm_xmmm64(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        let result = cpu.regs.get128(Register::XMM0);
+        assert_eq!(result as u64, (-3.0_f64).to_bits());
+        assert_eq!((result >> 64) as u64, f64::from(i32::MAX).to_bits());
+    }
+
+    #[test]
+    fn cvtdq2pd_reads_a_bounded_memory_operand() {
+        let mut bytes = vec![0; 24];
+        bytes[..8].copy_from_slice(&[0xF3, 0x0F, 0xE6, 0x05, 0x10, 0, 0, 0]);
+        bytes[16..24].copy_from_slice(&0xFFFF_FFFE_0000_0004_u64.to_le_bytes());
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+
+        cvtdq2pd_xmm_xmmm64(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        let result = cpu.regs.get128(Register::XMM0);
+        assert_eq!(result as u64, 4.0_f64.to_bits());
+        assert_eq!((result >> 64) as u64, (-2.0_f64).to_bits());
+        assert_eq!(cpu.state, crate::x86::CPUState::Running);
+    }
+
+    #[test]
+    fn cvtdq2pd_rejects_an_out_of_bounds_memory_operand() {
+        let bytes = [0xF3, 0x0F, 0xE6, 0x05, 0x08, 0, 0, 0];
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+
+        cvtdq2pd_xmm_xmmm64(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(cpu.state, crate::x86::CPUState::Error("oob at 8+8".into()));
     }
 }
