@@ -134,15 +134,19 @@ impl std::fmt::Display for GuestMemoryError {
 impl std::error::Error for GuestMemoryError {}
 
 /// A safe host callback reached through a cdecl function pointer in the guest.
+///
+/// A guest callback may call the same host function again before its outer call
+/// returns. Implementations therefore use shared state with explicit interior
+/// mutability instead of relying on exclusive access to the callback itself.
 pub trait GuestCallback {
-    fn call(&mut self, call: GuestCall<'_>) -> Result<u32, String>;
+    fn call(&self, call: GuestCall<'_>) -> Result<u32, String>;
 }
 
 impl<F> GuestCallback for F
 where
-    F: FnMut(GuestCall<'_>) -> Result<u32, String>,
+    F: Fn(GuestCall<'_>) -> Result<u32, String>,
 {
-    fn call(&mut self, call: GuestCall<'_>) -> Result<u32, String> {
+    fn call(&self, call: GuestCall<'_>) -> Result<u32, String> {
         self(call)
     }
 }
@@ -252,7 +256,7 @@ pub struct Emulator {
     limits: MachineLimits,
     host_calls: usize,
     process_initialized: bool,
-    callbacks: HashMap<u32, Box<dyn GuestCallback>>,
+    callbacks: HashMap<u32, Rc<dyn GuestCallback>>,
     allowed_shims: Option<HashSet<String>>,
     task_running: bool,
     task_result: Option<Result<u32, String>>,
@@ -427,7 +431,7 @@ impl MachineX<Emulator> {
         self.memory
             .labels
             .insert(stub, "host cdecl callback".into());
-        self.emu.callbacks.insert(stub, Box::new(callback));
+        self.emu.callbacks.insert(stub, Rc::new(callback));
         Ok(stub)
     }
 
@@ -786,12 +790,11 @@ impl MachineX<Emulator> {
             return;
         };
 
-        if let Some(mut callback) = self.emu.callbacks.remove(&shim_addr) {
+        if let Some(callback) = self.emu.callbacks.get(&shim_addr).cloned() {
             let result = callback.call(GuestCall {
                 machine: self,
                 stack_args,
             });
-            self.emu.callbacks.insert(shim_addr, callback);
             match result {
                 Ok(value) => self.post_syscall(ABIReturn::U32(value)),
                 Err(message) => {
@@ -1346,6 +1349,45 @@ mod tests {
 
         assert_eq!(machine.take_task_result().unwrap().unwrap(), 42);
         assert_eq!(machine.host_call_count(), 1);
+    }
+
+    #[test]
+    fn safe_host_callback_may_reenter_the_same_callback_from_guest_code() {
+        let limits = MachineLimits {
+            memory_bytes: 64 << 20,
+            instructions: Some(1_000),
+            host_calls: Some(2),
+            bulk_memory_bytes: None,
+        };
+        let mut machine = Machine::with_limits(Box::new(NoHost), limits).unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        // mov eax,[esp+4]; push 41; call eax; add esp,4; ret
+        let line = machine
+            .allocate_guest_bytes(&[
+                0x8B, 0x44, 0x24, 0x04, 0x6A, 0x29, 0xFF, 0xD0, 0x83, 0xC4, 0x04, 0xC3,
+            ])
+            .unwrap();
+        let callback_address = Rc::new(Cell::new(0));
+        let nested_address = Rc::clone(&callback_address);
+        let callback = machine
+            .install_cdecl_callback(move |mut call: GuestCall<'_>| {
+                let argument = call.argument_u32(0).map_err(|error| error.to_string())?;
+                if argument == 41 {
+                    Ok(42)
+                } else {
+                    call.call_cdecl(argument, vec![nested_address.get()])
+                }
+            })
+            .unwrap();
+        callback_address.set(callback);
+        machine.emu.x86.new_cpu();
+        machine.new_thread_impl(false, 1 << 20, 0, &[]);
+
+        machine.start_guest_call(callback, vec![line]).unwrap();
+        run_bounded(&mut machine);
+
+        assert_eq!(machine.take_task_result().unwrap().unwrap(), 42);
+        assert_eq!(machine.host_call_count(), 2);
     }
 
     #[test]
