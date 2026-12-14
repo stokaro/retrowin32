@@ -121,6 +121,18 @@ pub fn fstp_m32fp(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
     cpu.fpu.pop();
 }
 
+/// `fstp m80fp`: store an extended-precision value and pop the x87 stack.
+pub fn fstp_m80fp(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
+    let address = x86_addr(cpu, instr);
+    if mem.is_oob::<[u8; 10]>(address) {
+        cpu.err(format!("oob at {address:x}+a"));
+        return;
+    }
+    let bytes = Extended::from(*cpu.fpu.st0()).to_le_bytes();
+    mem.sub32_mut(address, 10).copy_from_slice(&bytes);
+    cpu.fpu.pop();
+}
+
 /// fstp: Store Floating-Point Value
 pub fn fstp_sti(cpu: &mut CPU, _mem: Mem, instr: &Instruction) {
     let f = *cpu.fpu.st0();
@@ -569,5 +581,53 @@ pub fn fcmovnbe_st0_sti(cpu: &mut CPU, _mem: Mem, instr: &Instruction) {
     if !cpu.flags.contains(Flags::CF) && !cpu.flags.contains(Flags::ZF) {
         let y = *cpu.fpu.get(instr.op1_register());
         *cpu.fpu.st0() = y;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced_x86::{Decoder, DecoderOptions};
+
+    #[test]
+    fn fstp_m80fp_stores_extended_values_and_pops_the_stack() {
+        let cases = [
+            0.0,
+            -0.0,
+            1.5,
+            -2.0,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ];
+        for value in cases {
+            let mut bytes = vec![0xA5; 32];
+            bytes[..6].copy_from_slice(&[0xDB, 0x3D, 0x10, 0, 0, 0]);
+            let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+            let instruction = decoder.decode();
+            let mut cpu = CPU::default();
+            cpu.fpu.push(value);
+            let mem = Mem::from_slice(&bytes);
+
+            fstp_m80fp(&mut cpu, mem, &instruction);
+
+            assert_eq!(mem.sub32(16, 10), Extended::from(value).to_le_bytes());
+            assert_eq!(cpu.fpu.st_top, 8);
+            assert_eq!(cpu.state, crate::x86::CPUState::Running);
+        }
+    }
+
+    #[test]
+    fn fstp_m80fp_rejects_an_out_of_bounds_write_without_popping() {
+        let bytes = [0xDB, 0x3D, 0x08, 0, 0, 0, 0, 0];
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let mut cpu = CPU::default();
+        cpu.fpu.push(1.5);
+
+        fstp_m80fp(&mut cpu, Mem::from_slice(&bytes), &instruction);
+
+        assert_eq!(cpu.fpu.st_top, 7);
+        assert_eq!(cpu.state, crate::x86::CPUState::Error("oob at 8+a".into()));
     }
 }

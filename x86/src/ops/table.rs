@@ -394,6 +394,7 @@ const OP_TAB: [Option<OpImp>; 2553] = {
     tab[iced_x86::Code::Fst_m32fp as usize] = Some(fst_m32fp);
     tab[iced_x86::Code::Fstp_m64fp as usize] = Some(fstp_m64fp);
     tab[iced_x86::Code::Fstp_m32fp as usize] = Some(fstp_m32fp);
+    tab[iced_x86::Code::Fstp_m80fp as usize] = Some(fstp_m80fp);
     tab[iced_x86::Code::Fstp_sti as usize] = Some(fstp_sti);
     tab[iced_x86::Code::Fistp_m64int as usize] = Some(fistp_m64int);
     tab[iced_x86::Code::Fistp_m32int as usize] = Some(fistp_m32int);
