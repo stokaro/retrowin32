@@ -102,6 +102,16 @@ pub async fn LoadLibraryA(sys: &mut dyn System, filename: Option<&str>) -> HMODU
 }
 
 #[win32_derive::dllexport]
+pub async fn LoadLibraryExA(
+    sys: &mut dyn System,
+    lpLibFileName: Option<&str>,
+    _hFile: HFILE,
+    _dwFlags: u32,
+) -> HMODULE {
+    load_library(sys, lpLibFileName.unwrap()).await
+}
+
+#[win32_derive::dllexport]
 pub async fn LoadLibraryExW(
     sys: &mut dyn System,
     lpLibFileName: Option<&Str16>,
