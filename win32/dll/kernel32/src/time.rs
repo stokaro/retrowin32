@@ -244,10 +244,8 @@ pub fn FileTimeToLocalFileTime(
     // FILETIME is officially UTC, but this function wants it converted to local time and
     // stuffed back in to a FILETIME.
     // TODO: I might have this backwards.
-    let time = lpFileTime
-        .unwrap()
-        .to_chrono()
-        .with_timezone(&chrono::Local);
+    let offset = *sys.host().system_time().offset();
+    let time = lpFileTime.unwrap().to_chrono().with_timezone(&offset);
     *lpLocalFileTime.unwrap() = FILETIME::from_chrono(
         time.naive_local() // strip timezone
             .and_utc(),

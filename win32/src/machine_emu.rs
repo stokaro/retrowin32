@@ -1100,7 +1100,7 @@ mod tests {
             unreachable!()
         }
 
-        fn system_time(&self) -> chrono::DateTime<chrono::Local> {
+        fn system_time(&self) -> chrono::DateTime<chrono::FixedOffset> {
             unreachable!()
         }
 
@@ -1413,6 +1413,52 @@ mod tests {
         assert_eq!(machine.memory.mem().get_pod::<u32>(packet), 0x159);
         assert_eq!(machine.emu.x86.cpu().regs.get32(Register::EAX), 37);
         assert_eq!(machine.host_call_count(), 1);
+    }
+
+    #[test]
+    fn fiber_local_slots_are_bounded_and_reuse_starts_empty() {
+        use builtin_kernel32::thread::{
+            FlsAlloc, FlsFree, FlsGetValue, FlsSetValue, TlsAlloc, TlsGetValue, TlsSetValue,
+        };
+        use std::{
+            future::Future,
+            pin::pin,
+            task::{Context, Poll, Waker},
+        };
+
+        let limits = MachineLimits {
+            memory_bytes: 64 << 20,
+            ..Default::default()
+        };
+        let mut machine = Machine::with_limits(Box::new(NoHost), limits).unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        machine.emu.x86.new_cpu();
+        machine.new_thread_impl(false, 1 << 20, 0, &[]);
+
+        let tls = TlsAlloc(&machine);
+        assert!(TlsSetValue(&mut machine, tls, 77));
+        let fls = FlsAlloc(&mut machine, 0);
+        assert_eq!(FlsGetValue(&mut machine, fls), 0);
+        assert!(FlsSetValue(&mut machine, fls, 42));
+        assert_eq!(FlsGetValue(&mut machine, fls), 42);
+        assert!(!FlsSetValue(&mut machine, u32::MAX, 1));
+        for expected in 1..64 {
+            assert_eq!(FlsAlloc(&mut machine, 0), expected);
+        }
+        assert_eq!(FlsAlloc(&mut machine, 0), u32::MAX);
+
+        let mut context = Context::from_waker(Waker::noop());
+        assert_eq!(
+            pin!(FlsFree(&mut machine, fls)).poll(&mut context),
+            Poll::Ready(true)
+        );
+        assert_eq!(
+            pin!(FlsFree(&mut machine, fls)).poll(&mut context),
+            Poll::Ready(false)
+        );
+        assert_eq!(FlsAlloc(&mut machine, 0), fls);
+        assert_eq!(FlsGetValue(&mut machine, fls), 0);
+        assert_eq!(TlsGetValue(&mut machine, tls), 77);
     }
 
     #[test]

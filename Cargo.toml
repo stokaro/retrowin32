@@ -43,7 +43,7 @@ win32-winapi = { path = "win32/winapi" }
 x86 = { path = "x86" }
 
 bitflags = { version = "2.9.0" }
-chrono = "0.4.38"
+chrono = { version = "0.4.38", default-features = false, features = ["std"] }
 log = "0.4"
 num-traits = "0.2"
 tsify = "0.4.1"

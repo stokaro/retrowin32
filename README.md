@@ -7,14 +7,32 @@ Take a win32 `.exe` file and run it in a web browser or a Mac.
 
 See [some demos](https://evmar.github.io/retrowin32/).
 
-## Status
+## Why this fork exists
 
-**I have abandoned retrowin32 in favor of a new approach**.  See
-[my followup emulator Theseus](https://neugierig.org/software/blog/2026/04/theseus.html).
+[Hiewbie](https://github.com/stokaro/hiewbie) uses this fork as its optional
+portable runtime for legacy 32-bit HIEW extension modules (HEMs). It loads
+user-supplied PE32 modules and runs their x86 code on supported hosts, including
+hosts that cannot load a Win32 DLL directly. This lets Hiewbie support plug-ins
+without requiring the user to have 32-bit Windows.
 
-The [hiewbie maintenance profile](NOTICE-HIEWBIE.md) is a deliberately restricted
-fork for running user-supplied legacy HEM modules. It does not resume the
-general Windows-emulator product or change the status of the upstream project.
+The [Hiewbie maintenance profile](NOTICE-HIEWBIE.md) limits what a guest can
+do. Hiewbie selects the allowed Win32 services, supplies host operations, and
+enforces resource budgets. Building or adding a Win32 export does not grant
+that export to a HEM plug-in.
+
+Many fixes are useful to other embedders of the same x86 and PE32 runtime.
+Examples include correct DLL detach ordering, reentrant host callbacks, and
+safer handling of PE relocations and Win32 arguments. The maintenance and test
+scope remains the HEM path. Some services implement only the behavior it needs,
+such as per-thread fiber-local values and basic character classification for
+the MSVC runtime. General Windows application compatibility remains unqualified.
+See [Working on the fork](HACKING.md#working-on-the-fork).
+
+## Upstream status
+
+The [original retrowin32 author](https://github.com/evmar/retrowin32) ended
+development in favor of [Theseus](https://neugierig.org/software/blog/2026/04/theseus.html).
+The milestones below describe the original emulator.
 
 Can run a few programs, including console, win32 GUI, and DirectX. Likely will
 fail if given a program I haven't worked on yet.

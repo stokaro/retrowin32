@@ -1,5 +1,28 @@
 # Hacking on retrowin32
 
+## Working on the fork
+
+- `hiewbie/portable-hem` is the default branch and the integration branch for
+  Hiewbie. Base runtime changes on it and pin Hiewbie to an exact tested
+  revision. Preserve its published history during upstream syncs.
+- `main` retains the fork's upstream-facing history. Keep Hiewbie-only policy
+  out of new changes there. For a submission to the original project, start
+  a separate topic from `upstream/main` at `evmar/retrowin32` and carry only
+  the independently useful change and its tests.
+- Use short-lived topic branches and pull requests. Review the current diff,
+  wait for checks on the final revision, and squash-merge. If a consumer
+  already pins a topic commit, preserve that commit on a maintained branch or
+  update the consumer's pin before removing the topic branch. Keep active
+  upstream PR branches until their consumers have moved.
+- Keep general CPU, PE, and Win32 fixes in their existing layers. Put Hiewbie's
+  service allowlist and host permissions in its portable profile. Describe
+  partial implementations and the guest behavior each change actually tests.
+- When builtin Win32 exports change, regenerate the Rust shims and DLL image
+  from the merged implementation. Commit both generated files together and
+  run the kernel32 export and portable x86 tests.
+
+## Upstream development guide
+
 retrowin32 has two primary targets: the native app and the web-hosted version.
 
 The native app is for running executables locally. For development it's useful

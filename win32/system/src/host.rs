@@ -149,7 +149,7 @@ pub trait Host: FileSystem {
 
     /// Get an arbitrary time counter, measured in milliseconds.
     fn ticks(&self) -> u32;
-    fn system_time(&self) -> chrono::DateTime<chrono::Local>;
+    fn system_time(&self) -> chrono::DateTime<chrono::FixedOffset>;
 
     /// Get the next pending message, or None if no message waiting.
     fn get_message(&self) -> Option<Message>;

@@ -82,12 +82,14 @@ mod tests {
             })
             .collect::<std::collections::BTreeMap<_, _>>();
 
-        let exported_functions = directory
+        let exported_functions: Vec<_> = directory
             .fns(&image)
             .enumerate()
             .filter(|(_, address)| *address != 0)
-            .take(DLL.shims.len());
-        for ((index, _), shim) in exported_functions.zip(DLL.shims) {
+            .take(DLL.shims.len())
+            .collect();
+        assert_eq!(exported_functions.len(), DLL.shims.len());
+        for ((index, _), shim) in exported_functions.into_iter().zip(DLL.shims) {
             assert_eq!(names.get(&index).copied(), Some(shim.name));
         }
     }

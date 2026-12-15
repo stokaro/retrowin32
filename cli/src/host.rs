@@ -42,8 +42,8 @@ impl win32::host::Host for Env {
         self.time.ticks()
     }
 
-    fn system_time(&self) -> chrono::DateTime<chrono::Local> {
-        chrono::Local::now()
+    fn system_time(&self) -> chrono::DateTime<chrono::FixedOffset> {
+        chrono::Local::now().fixed_offset()
     }
 
     fn get_message(&self) -> Option<win32::host::Message> {

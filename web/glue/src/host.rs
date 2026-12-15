@@ -356,8 +356,8 @@ impl win32::host::Host for JsHost {
         web_sys::window().unwrap().performance().unwrap().now() as u32
     }
 
-    fn system_time(&self) -> chrono::DateTime<chrono::Local> {
-        chrono::Local::now()
+    fn system_time(&self) -> chrono::DateTime<chrono::FixedOffset> {
+        chrono::Local::now().fixed_offset()
     }
 
     fn get_message(&self) -> Option<win32::host::Message> {
