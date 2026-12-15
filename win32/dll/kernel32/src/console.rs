@@ -284,12 +284,31 @@ pub fn SetConsoleMode(
 #[win32_derive::dllexport]
 pub fn ReadConsoleInputA(
     sys: &dyn System,
-    hConsoleInput: HANDLE<()>,
-    lpBuffer: u32, // [INPUT_RECORD]
-    nLength: u32,
+    _hConsoleInput: HANDLE<()>,
+    _lpBuffer: u32, // [INPUT_RECORD]
+    _nLength: u32,
     lpNumberOfEventsRead: Option<&mut u32>,
 ) -> bool {
-    todo!()
+    if let Some(read) = lpNumberOfEventsRead {
+        *read = 0;
+    }
+    sys.set_last_error(ERROR::NOT_SUPPORTED);
+    false
+}
+
+#[win32_derive::dllexport]
+pub fn ReadConsoleInputW(
+    sys: &dyn System,
+    _hConsoleInput: HANDLE<()>,
+    _lpBuffer: u32, // [INPUT_RECORD]
+    _nLength: u32,
+    lpNumberOfEventsRead: Option<&mut u32>,
+) -> bool {
+    if let Some(read) = lpNumberOfEventsRead {
+        *read = 0;
+    }
+    sys.set_last_error(ERROR::NOT_SUPPORTED);
+    false
 }
 
 #[win32_derive::dllexport]

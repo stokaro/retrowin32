@@ -1631,6 +1631,33 @@ mod tests {
     }
 
     #[test]
+    fn console_input_exports_fail_without_an_input_provider() {
+        let mut machine =
+            Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        for (address, name) in [
+            (0x2_0000, "ReadConsoleInputA"),
+            (0x2_1000, "ReadConsoleInputW"),
+        ] {
+            let shim = kernel32::DLL
+                .shims
+                .iter()
+                .find(|shim| shim.name == name)
+                .unwrap();
+            machine.emu.shims.register(address, Ok(shim));
+            let mem = machine.memory.mem();
+            mem.put_pod::<u32>(0x2_3000, 0xA5A5_A5A5);
+            for (index, value) in [0xF11E_0100, 0x2_2000, 1, 0x2_3000].into_iter().enumerate() {
+                mem.put_pod::<u32>(0x1_0008 + index as u32 * 4, value);
+            }
+            prime_syscall(&mut machine, address);
+            assert!(machine.run());
+            assert_eq!(machine.emu.x86.cpu().regs.get32(Register::EAX), 0);
+            assert_eq!(machine.memory.mem().get_pod::<u32>(0x2_3000), 0);
+        }
+    }
+
+    #[test]
     fn safe_cdecl_callback_reads_and_writes_guest_packets() {
         let limits = MachineLimits {
             memory_bytes: 64 << 20,
