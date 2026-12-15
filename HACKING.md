@@ -16,6 +16,11 @@
 - Keep general CPU, PE, and Win32 fixes in their existing layers. Put Hiewbie's
   service allowlist and host permissions in its portable profile. Describe
   partial implementations and the guest behavior each change actually tests.
+- `SetFileTime` delegates requested creation, access, and modified times to
+  `host::File::set_times`. The default host response is `ERROR_NOT_SUPPORTED`;
+  embedders must implement the operation on their own file handles. The CLI
+  supports access and modified times through the native file, but cannot set
+  creation time through Rust's portable file API.
 - When builtin Win32 exports change, regenerate the Rust shims and DLL image
   from the merged implementation. Commit both generated files together and run
   the kernel32 export and portable x86 tests.

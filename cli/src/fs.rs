@@ -2,8 +2,9 @@
 
 use crate::host::Env;
 use std::{
+    fs::FileTimes,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use win32::host::ERROR;
 use win32::{UnixPath, WindowsPath, WindowsPathBuf};
@@ -21,6 +22,90 @@ impl win32::host::File for File {
     fn set_len(&self, len: u64) -> Result<(), ERROR> {
         self.f.set_len(len)?;
         Ok(())
+    }
+
+    fn set_times(&self, changes: win32::host::FileTimeChanges) -> Result<(), ERROR> {
+        if changes.created.is_some() {
+            return Err(ERROR::NOT_SUPPORTED);
+        }
+        let mut times = FileTimes::new();
+        if let Some(nanos) = changes.accessed {
+            times = times.set_accessed(unix_nanos_to_system_time(nanos)?);
+        }
+        if let Some(nanos) = changes.modified {
+            times = times.set_modified(unix_nanos_to_system_time(nanos)?);
+        }
+        if changes.accessed.is_none() && changes.modified.is_none() {
+            return Ok(());
+        }
+        self.f.set_times(times).map_err(|error| match error.kind() {
+            std::io::ErrorKind::PermissionDenied => ERROR::ACCESS_DENIED,
+            std::io::ErrorKind::InvalidInput => ERROR::INVALID_PARAMETER,
+            _ => ERROR::NOT_SUPPORTED,
+        })
+    }
+}
+
+fn unix_nanos_to_system_time(nanos: i64) -> Result<SystemTime, ERROR> {
+    let span = Duration::from_nanos(nanos.unsigned_abs());
+    if nanos < 0 {
+        UNIX_EPOCH.checked_sub(span)
+    } else {
+        UNIX_EPOCH.checked_add(span)
+    }
+    .ok_or(ERROR::INVALID_PARAMETER)
+}
+
+#[cfg(test)]
+mod file_time_tests {
+    use super::*;
+    use win32::host::File as _;
+
+    #[test]
+    fn sets_only_the_requested_modified_time() {
+        let name = format!(
+            "retrowin32-file-time-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("current time")
+                .as_nanos()
+        );
+        let path = std::env::temp_dir().join(name);
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .expect("create a temporary file");
+        let file = File { f: file };
+        let before = file.f.metadata().expect("metadata before change");
+        let expected = 1_704_067_200_000_000_000;
+        file.set_times(win32::host::FileTimeChanges {
+            modified: Some(expected),
+            ..Default::default()
+        })
+        .expect("set the modified time");
+        let after = file.f.metadata().expect("metadata after change");
+        let actual = after
+            .modified()
+            .expect("modified time")
+            .duration_since(UNIX_EPOCH)
+            .expect("after Unix epoch")
+            .as_nanos();
+        assert_eq!(actual, expected as u128);
+        assert_eq!(
+            before.accessed().expect("access time"),
+            after.accessed().expect("access time")
+        );
+        assert!(matches!(
+            file.set_times(win32::host::FileTimeChanges {
+                created: Some(expected),
+                ..Default::default()
+            }),
+            Err(ERROR::NOT_SUPPORTED)
+        ));
+        std::fs::remove_file(path).expect("remove temporary file");
     }
 }
 
