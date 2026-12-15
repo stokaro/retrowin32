@@ -9,16 +9,16 @@
   `upstream/main` at `evmar/retrowin32` and carry the independently useful
   change and its tests.
 - Use short-lived topic branches and pull requests. Review the current diff,
-  wait for checks on the final revision, and squash-merge. If a consumer
-  already pins a topic commit, preserve that commit on a maintained branch or
-  update the consumer's pin before removing the topic branch. Keep active
-  upstream PR branches until their consumers have moved.
+  wait for checks on the final revision, and squash-merge. If a consumer already
+  pins a topic commit, preserve that commit on a maintained branch or update the
+  consumer's pin before removing the topic branch. Keep active upstream PR
+  branches until their consumers have moved.
 - Keep general CPU, PE, and Win32 fixes in their existing layers. Put Hiewbie's
   service allowlist and host permissions in its portable profile. Describe
   partial implementations and the guest behavior each change actually tests.
 - When builtin Win32 exports change, regenerate the Rust shims and DLL image
-  from the merged implementation. Commit both generated files together and
-  run the kernel32 export and portable x86 tests.
+  from the merged implementation. Commit both generated files together and run
+  the kernel32 export and portable x86 tests.
 
 ## Upstream development guide
 
@@ -54,12 +54,12 @@ See `retrowin32 --help` for a list of flags.
 ### Module naming and code pages
 
 The loader preserves explicit file extensions and appends `.dll` to a name
-without an extension. A host can provide `Host::module_extensions` to select
-the additional extensions it wants to preserve alongside `.dll` and `.exe`.
-The CLI accepts the same list through repeatable `--module-extension` options.
-For example, `--module-extension ocx --module-extension cpl` also recognizes
-`.ocx` and `.cpl` in that mode. This controls name resolution. The host still
-owns file access and any module allowlist.
+without an extension. A host can provide `Host::module_extensions` to select the
+additional extensions it wants to preserve alongside `.dll` and `.exe`. The CLI
+accepts the same list through repeatable `--module-extension` options. For
+example, `--module-extension ocx --module-extension cpl` also recognizes `.ocx`
+and `.cpl` in that mode. This controls name resolution. The host still owns file
+access and any module allowlist.
 
 `Host::code_pages` selects the guest's ANSI and OEM defaults. The CLI exposes
 the same settings as `--ansi-code-page` and `--oem-code-page`. The choices are

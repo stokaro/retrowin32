@@ -2,8 +2,8 @@
 
 This fork starts at upstream revision
 `7c9243072755da54054bcaa9e1351371af638ded`, where the original project was
-declared abandoned. [Hiewbie](https://github.com/stokaro/hiewbie) uses it as
-the optional portable runtime for legacy HEM modules.
+declared abandoned. [Hiewbie](https://github.com/stokaro/hiewbie) uses it as the
+optional portable runtime for legacy HEM modules.
 
 Hiewbie selects the following restricted host profile:
 
@@ -18,8 +18,8 @@ Hiewbie selects the following restricted host profile:
 
 The fork retains the upstream Apache-2.0 license and history. Hiewbie keeps it
 outside the ordinary editor dependency graph and ships it only in explicit
-legacy-enabled artifacts. Original HEM modules remain user-supplied and are
-not part of this repository.
+legacy-enabled artifacts. Original HEM modules remain user-supplied and are not
+part of this repository.
 
 The initial adapter surface makes guest memory fallibly allocated and
 zero-filled, adds machine-level memory, instruction, and host-call limits, and
@@ -36,5 +36,5 @@ RUSTFLAGS='-D warnings' cargo test --locked \
 ```
 
 Broader Clippy cleanup in untouched upstream code is not a compatibility claim
-or a prerequisite for each focused runtime change. Changed production paths
-must remain free of compiler warnings and have focused behavior tests.
+or a prerequisite for each focused runtime change. Changed production paths must
+remain free of compiler warnings and have focused behavior tests.

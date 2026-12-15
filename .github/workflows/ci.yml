@@ -24,10 +24,10 @@ jobs:
 
       - name: Install dprint
         run: |
-          if [ ! -f $HOME/.dprint/bin/dprint ]; then
+          if [ ! -f "$HOME/.dprint/bin/dprint" ]; then
             curl -fsSL https://dprint.dev/install.sh | sh
           fi
-          echo $HOME/.dprint/bin >> $GITHUB_PATH
+          echo "$HOME/.dprint/bin" >> "$GITHUB_PATH"
 
       - run: ./misc/fmt.sh --check
 
@@ -71,6 +71,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
       - name: Build
+        env:
+          # Unicorn 2.0.1 declares a CMake policy version below 3.5.
+          CMAKE_POLICY_VERSION_MINIMUM: "3.5"
         # Use no-default-features to avoid the SDL dependency.
         run: cargo build --no-default-features -F x86-unicorn -p retrowin32 --release
 

@@ -1,8 +1,8 @@
 [package]
-license.workspace = true
 name = "win32-system"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 
 [dependencies]
 log = { workspace = true }
