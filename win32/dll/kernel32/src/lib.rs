@@ -24,7 +24,9 @@ mod time;
 
 pub use builtin::DLL;
 
+pub use console::screen_cells as console_screen_cells;
 pub use file::HFILE;
+pub use file::stdio::{STDERR_HFILE, STDOUT_HFILE};
 pub use init::peb_mut;
 pub use misc::SECURITY_ATTRIBUTES;
 pub use process::CURRENT_PROCESS_HANDLE;

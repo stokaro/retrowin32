@@ -26,6 +26,14 @@ The build also compiles these `.dll` files, which requires `clang-cl` from LLVM
 in your `$PATH`. I just unpack a pre-built
 [binary release of theirs](https://releases.llvm.org/download.html).
 
+`WriteConsoleOutputA/W` use a bounded 80 by 25 virtual console buffer, matching
+the size currently reported by `GetConsoleScreenBufferInfo`. A caller may read
+the resulting UTF-16 character and attribute cells through
+`builtin_kernel32::console_screen_cells`; the A entry point decodes characters
+using the host's OEM code page. Invalid handles, pointers, and source regions
+fail without changing the buffer. This models console state for embedders; the
+embedding host decides how to present the screen.
+
 ## The `Host` trait
 
 This crate provides a [`Host` trait](src/host.rs) that captures the API required

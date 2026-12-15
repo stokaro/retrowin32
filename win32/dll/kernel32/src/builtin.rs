@@ -5051,9 +5051,9 @@ mod wrappers {
         use kernel32::console::*;
         unsafe {
             let mem = sys.mem().detach();
-            let hConsoleInput = <HANDLE<()>>::from_stack(mem, stack_args + 0u32);
-            let lpBuffer = <u32>::from_stack(mem, stack_args + 4u32);
-            let nLength = <u32>::from_stack(mem, stack_args + 8u32);
+            let _hConsoleInput = <HANDLE<()>>::from_stack(mem, stack_args + 0u32);
+            let _lpBuffer = <u32>::from_stack(mem, stack_args + 4u32);
+            let _nLength = <u32>::from_stack(mem, stack_args + 8u32);
             let lpNumberOfEventsRead = <Option<&mut u32>>::from_stack(mem, stack_args + 12u32);
             let __trace_record = if trace::enabled("kernel32/console") {
                 trace::Record::new(
@@ -5061,9 +5061,9 @@ mod wrappers {
                     "kernel32/console",
                     "ReadConsoleInputA",
                     &[
-                        ("hConsoleInput", &hConsoleInput),
-                        ("lpBuffer", &lpBuffer),
-                        ("nLength", &nLength),
+                        ("hConsoleInput", &_hConsoleInput),
+                        ("lpBuffer", &_lpBuffer),
+                        ("nLength", &_nLength),
                         ("lpNumberOfEventsRead", &lpNumberOfEventsRead),
                     ],
                 )
@@ -5073,9 +5073,46 @@ mod wrappers {
             };
             let result = kernel32::console::ReadConsoleInputA(
                 sys,
-                hConsoleInput,
-                lpBuffer,
-                nLength,
+                _hConsoleInput,
+                _lpBuffer,
+                _nLength,
+                lpNumberOfEventsRead,
+            );
+            if let Some(mut __trace_record) = __trace_record {
+                __trace_record.exit(&result);
+            }
+            result.into()
+        }
+    }
+    pub unsafe fn ReadConsoleInputW(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
+        use kernel32::console::*;
+        unsafe {
+            let mem = sys.mem().detach();
+            let _hConsoleInput = <HANDLE<()>>::from_stack(mem, stack_args + 0u32);
+            let _lpBuffer = <u32>::from_stack(mem, stack_args + 4u32);
+            let _nLength = <u32>::from_stack(mem, stack_args + 8u32);
+            let lpNumberOfEventsRead = <Option<&mut u32>>::from_stack(mem, stack_args + 12u32);
+            let __trace_record = if trace::enabled("kernel32/console") {
+                trace::Record::new(
+                    kernel32::console::ReadConsoleInputW_pos,
+                    "kernel32/console",
+                    "ReadConsoleInputW",
+                    &[
+                        ("hConsoleInput", &_hConsoleInput),
+                        ("lpBuffer", &_lpBuffer),
+                        ("nLength", &_nLength),
+                        ("lpNumberOfEventsRead", &lpNumberOfEventsRead),
+                    ],
+                )
+                .enter()
+            } else {
+                None
+            };
+            let result = kernel32::console::ReadConsoleInputW(
+                sys,
+                _hConsoleInput,
+                _lpBuffer,
+                _nLength,
                 lpNumberOfEventsRead,
             );
             if let Some(mut __trace_record) = __trace_record {
@@ -6527,6 +6564,86 @@ mod wrappers {
             result.into()
         }
     }
+    pub unsafe fn WriteConsoleOutputA(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
+        use kernel32::console::*;
+        unsafe {
+            let mem = sys.mem().detach();
+            let hConsoleOutput = <HANDLE<()>>::from_stack(mem, stack_args + 0u32);
+            let lpBuffer = <u32>::from_stack(mem, stack_args + 4u32);
+            let dwBufferSize = <u32>::from_stack(mem, stack_args + 8u32);
+            let dwBufferCoord = <u32>::from_stack(mem, stack_args + 12u32);
+            let lpWriteRegion = <u32>::from_stack(mem, stack_args + 16u32);
+            let __trace_record = if trace::enabled("kernel32/console") {
+                trace::Record::new(
+                    kernel32::console::WriteConsoleOutputA_pos,
+                    "kernel32/console",
+                    "WriteConsoleOutputA",
+                    &[
+                        ("hConsoleOutput", &hConsoleOutput),
+                        ("lpBuffer", &lpBuffer),
+                        ("dwBufferSize", &dwBufferSize),
+                        ("dwBufferCoord", &dwBufferCoord),
+                        ("lpWriteRegion", &lpWriteRegion),
+                    ],
+                )
+                .enter()
+            } else {
+                None
+            };
+            let result = kernel32::console::WriteConsoleOutputA(
+                sys,
+                hConsoleOutput,
+                lpBuffer,
+                dwBufferSize,
+                dwBufferCoord,
+                lpWriteRegion,
+            );
+            if let Some(mut __trace_record) = __trace_record {
+                __trace_record.exit(&result);
+            }
+            result.into()
+        }
+    }
+    pub unsafe fn WriteConsoleOutputW(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
+        use kernel32::console::*;
+        unsafe {
+            let mem = sys.mem().detach();
+            let hConsoleOutput = <HANDLE<()>>::from_stack(mem, stack_args + 0u32);
+            let lpBuffer = <u32>::from_stack(mem, stack_args + 4u32);
+            let dwBufferSize = <u32>::from_stack(mem, stack_args + 8u32);
+            let dwBufferCoord = <u32>::from_stack(mem, stack_args + 12u32);
+            let lpWriteRegion = <u32>::from_stack(mem, stack_args + 16u32);
+            let __trace_record = if trace::enabled("kernel32/console") {
+                trace::Record::new(
+                    kernel32::console::WriteConsoleOutputW_pos,
+                    "kernel32/console",
+                    "WriteConsoleOutputW",
+                    &[
+                        ("hConsoleOutput", &hConsoleOutput),
+                        ("lpBuffer", &lpBuffer),
+                        ("dwBufferSize", &dwBufferSize),
+                        ("dwBufferCoord", &dwBufferCoord),
+                        ("lpWriteRegion", &lpWriteRegion),
+                    ],
+                )
+                .enter()
+            } else {
+                None
+            };
+            let result = kernel32::console::WriteConsoleOutputW(
+                sys,
+                hConsoleOutput,
+                lpBuffer,
+                dwBufferSize,
+                dwBufferCoord,
+                lpWriteRegion,
+            );
+            if let Some(mut __trace_record) = __trace_record {
+                __trace_record.exit(&result);
+            }
+            result.into()
+        }
+    }
     pub unsafe fn WriteConsoleW(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
         use kernel32::console::*;
         unsafe {
@@ -7044,7 +7161,7 @@ mod wrappers {
         }
     }
 }
-const SHIMS: [Shim; 255usize] = [
+const SHIMS: [Shim; 258usize] = [
     Shim {
         name: "AcquireSRWLockExclusive",
         func: Handler::Sync(wrappers::AcquireSRWLockExclusive),
@@ -7778,6 +7895,10 @@ const SHIMS: [Shim; 255usize] = [
         func: Handler::Sync(wrappers::ReadConsoleInputA),
     },
     Shim {
+        name: "ReadConsoleInputW",
+        func: Handler::Sync(wrappers::ReadConsoleInputW),
+    },
+    Shim {
         name: "ReadFile",
         func: Handler::Sync(wrappers::ReadFile),
     },
@@ -7988,6 +8109,14 @@ const SHIMS: [Shim; 255usize] = [
     Shim {
         name: "WriteConsoleA",
         func: Handler::Sync(wrappers::WriteConsoleA),
+    },
+    Shim {
+        name: "WriteConsoleOutputA",
+        func: Handler::Sync(wrappers::WriteConsoleOutputA),
+    },
+    Shim {
+        name: "WriteConsoleOutputW",
+        func: Handler::Sync(wrappers::WriteConsoleOutputW),
     },
     Shim {
         name: "WriteConsoleW",

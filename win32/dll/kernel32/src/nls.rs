@@ -158,7 +158,7 @@ const IBM437_HIGH: [u16; 128] = [
     0x00B0, 0x2219, 0x00B7, 0x221A, 0x207F, 0x00B2, 0x25A0, 0x00A0,
 ];
 
-fn decode_legacy(page: LegacyCodePage, byte: u8) -> u16 {
+pub(crate) fn decode_legacy(page: LegacyCodePage, byte: u8) -> u16 {
     match page {
         LegacyCodePage::Windows1252 => decode_windows_1252(byte),
         LegacyCodePage::Ibm437 if byte < 128 => u16::from(byte),
