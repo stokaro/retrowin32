@@ -108,6 +108,9 @@ fn checked_guest_range(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GuestMemoryError {
     AddressOverflow,
+    AllocationFailed {
+        length: u32,
+    },
     OutOfBounds {
         address: u32,
         length: u32,
@@ -119,6 +122,9 @@ impl std::fmt::Display for GuestMemoryError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::AddressOverflow => formatter.write_str("guest address overflow"),
+            Self::AllocationFailed { length } => {
+                write!(formatter, "cannot allocate {length} bytes of guest memory")
+            }
             Self::OutOfBounds {
                 address,
                 length,
@@ -611,12 +617,46 @@ impl MachineX<Emulator> {
     pub fn allocate_guest_bytes(&self, bytes: &[u8]) -> Result<u32, GuestMemoryError> {
         let size = u32::try_from(bytes.len()).map_err(|_| GuestMemoryError::AddressOverflow)?;
         let address = self.memory.alloc(size.max(1));
+        if address == 0 {
+            return Err(GuestMemoryError::AllocationFailed { length: size });
+        }
         if !bytes.is_empty() {
             self.memory
                 .mem()
                 .sub32_mut(address, size)
                 .copy_from_slice(bytes);
         }
+        Ok(address)
+    }
+
+    /// Reserve zeroed guest memory outside the process heap for a large host
+    /// buffer. The mapping remains owned by this machine until it is dropped.
+    pub fn allocate_guest_mapping(&mut self, length: usize) -> Result<u32, GuestMemoryError> {
+        let size = u32::try_from(length).map_err(|_| GuestMemoryError::AddressOverflow)?;
+        if size == 0 || size > 32 << 20 {
+            return Err(GuestMemoryError::AllocationFailed { length: size });
+        }
+        let rounded = size
+            .checked_add(PAGE_SIZE as u32 - 1)
+            .ok_or(GuestMemoryError::AddressOverflow)?
+            & !(PAGE_SIZE as u32 - 1);
+        let address = self.memory.mappings.find_space(rounded);
+        let end = address
+            .checked_add(rounded)
+            .ok_or(GuestMemoryError::AddressOverflow)?;
+        if end > self.memory.len() {
+            return Err(GuestMemoryError::OutOfBounds {
+                address,
+                length: rounded,
+                memory_length: self.memory.len(),
+            });
+        }
+        self.memory.mappings.alloc(
+            self.memory.imp.mem(),
+            rounded,
+            "embedding guest buffer".into(),
+        );
+        self.memory.imp.mem().sub32_mut(address, rounded).fill(0);
         Ok(address)
     }
 
@@ -1930,6 +1970,15 @@ mod tests {
         )
         .unwrap();
         machine.prepare_process("probe.exe".into()).unwrap();
+        assert_eq!(
+            machine.allocate_guest_bytes(&vec![0xA5; 1 << 20]),
+            Err(GuestMemoryError::AllocationFailed { length: 1 << 20 })
+        );
+        let large = machine.allocate_guest_mapping(1 << 20).unwrap();
+        assert_ne!(large, 0);
+        assert_eq!(machine.read_guest_bytes(large, 4).unwrap(), [0; 4]);
+        machine.write_guest_bytes(large, &[1, 2, 3, 4]).unwrap();
+        assert_eq!(machine.read_guest_bytes(large, 4).unwrap(), [1, 2, 3, 4]);
         let callback = machine
             .install_cdecl_callback(|call: GuestCall<'_>| {
                 Ok(call.argument_u32(0).map_err(|error| error.to_string())? + 1)
