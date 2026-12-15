@@ -1548,6 +1548,89 @@ mod tests {
     }
 
     #[test]
+    fn console_output_copies_bounded_wide_and_oem_cells() {
+        let mut machine =
+            Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        for (address, name) in [
+            (0x2_0000, "WriteConsoleOutputW"),
+            (0x2_1000, "WriteConsoleOutputA"),
+        ] {
+            let shim = kernel32::DLL
+                .shims
+                .iter()
+                .find(|shim| shim.name == name)
+                .unwrap();
+            machine.emu.shims.register(address, Ok(shim));
+        }
+        let buffer = 0x2_2000;
+        let region = 0x2_3001;
+        {
+            let mem = machine.memory.mem();
+            for (index, cell) in [0x001E_0041, 0x002F_0042, 0x0030_0043, 0x0041_0044]
+                .into_iter()
+                .enumerate()
+            {
+                mem.put_pod::<u32>(buffer + index as u32 * 4, cell);
+            }
+            mem.sub32_mut(region, 8)
+                .copy_from_slice(&[1, 0, 2, 0, 2, 0, 3, 0]);
+            for (index, value) in [0xF11E_0101, buffer, 0x0002_0002, 0, region]
+                .into_iter()
+                .enumerate()
+            {
+                mem.put_pod::<u32>(0x1_0008 + index as u32 * 4, value);
+            }
+        }
+        prime_syscall(&mut machine, 0x2_0000);
+        assert!(machine.run());
+        assert_eq!(machine.emu.x86.cpu().regs.get32(Register::EAX), 1);
+        let cells = kernel32::console_screen_cells(&machine);
+        assert_eq!(cells[2 * 80 + 1], 0x001E_0041);
+        assert_eq!(cells[3 * 80 + 2], 0x0041_0044);
+        assert_eq!(
+            machine.memory.mem().slice(region..region + 8),
+            &[1, 0, 2, 0, 2, 0, 3, 0]
+        );
+
+        {
+            let mem = machine.memory.mem();
+            mem.put_pod::<u32>(buffer, 0x001E_00A0); // IBM437 0xA0 is U+00E1.
+            mem.sub32_mut(region, 8)
+                .copy_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0]);
+            for (index, value) in [0xF11E_0101, buffer, 0x0001_0001, 0, region]
+                .into_iter()
+                .enumerate()
+            {
+                mem.put_pod::<u32>(0x1_0008 + index as u32 * 4, value);
+            }
+        }
+        prime_syscall(&mut machine, 0x2_1000);
+        assert!(machine.run());
+        assert_eq!(machine.emu.x86.cpu().regs.get32(Register::EAX), 1);
+        assert_eq!(kernel32::console_screen_cells(&machine)[0], 0x001E_00E1);
+
+        {
+            let mem = machine.memory.mem();
+            mem.put_pod::<u32>(0x1_0008, 0xDEAD_BEEF);
+        }
+        prime_syscall(&mut machine, 0x2_1000);
+        assert!(machine.run());
+        assert_eq!(machine.emu.x86.cpu().regs.get32(Register::EAX), 0);
+        assert_eq!(kernel32::console_screen_cells(&machine)[0], 0x001E_00E1);
+
+        {
+            let mem = machine.memory.mem();
+            mem.put_pod::<u32>(0x1_0008, 0xF11E_0101);
+            mem.put_pod::<u32>(0x1_000C, mem.len() - 2);
+        }
+        prime_syscall(&mut machine, 0x2_1000);
+        assert!(machine.run());
+        assert_eq!(machine.emu.x86.cpu().regs.get32(Register::EAX), 0);
+        assert_eq!(kernel32::console_screen_cells(&machine)[0], 0x001E_00E1);
+    }
+
+    #[test]
     fn safe_cdecl_callback_reads_and_writes_guest_packets() {
         let limits = MachineLimits {
             memory_bytes: 64 << 20,

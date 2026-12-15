@@ -1,8 +1,11 @@
 use crate::file::write_file;
 
 use super::file::HFILE;
+use super::file::stdio::{STDERR_HFILE, STDOUT_HFILE};
+use crate::nls::decode_legacy;
+use memory::{Extensions, ExtensionsMut};
 use win32_system::System;
-use win32_winapi::{DWORD, HANDLE, WORD, calling_convention::Array};
+use win32_winapi::{DWORD, ERROR, HANDLE, WORD, calling_convention::Array};
 
 #[win32_derive::dllexport]
 pub fn SetConsoleCtrlHandler(sys: &dyn System, _handlerRoutine: DWORD, _add: u32) -> bool {
@@ -26,6 +29,164 @@ pub struct SMALL_RECT {
     Bottom: i16,
 }
 unsafe impl ::memory::Pod for SMALL_RECT {}
+
+const SCREEN_WIDTH: i32 = 80;
+const SCREEN_HEIGHT: i32 = 25;
+
+#[derive(Default)]
+struct ConsoleScreen {
+    // UTF-16 code unit in the low word, Win32 attributes in the high word.
+    cells: Vec<u32>,
+}
+
+/// A snapshot of the emulated 80 by 25 console buffer. An embedding host can
+/// render this after a guest calls WriteConsoleOutputA/W.
+pub fn screen_cells(sys: &dyn System) -> Vec<u32> {
+    let screen = win32_system::generic_get_state::<ConsoleScreen>(sys);
+    if screen.cells.is_empty() {
+        vec![0; (SCREEN_WIDTH * SCREEN_HEIGHT) as usize]
+    } else {
+        screen.cells.clone()
+    }
+}
+
+fn write_console_output(
+    sys: &dyn System,
+    output: HANDLE<()>,
+    buffer: u32,
+    size: u32,
+    coord: u32,
+    region_ptr: u32,
+    wide: bool,
+) -> bool {
+    let raw = output.to_raw();
+    if raw != STDOUT_HFILE.to_raw() && raw != STDERR_HFILE.to_raw() {
+        sys.set_last_error(ERROR::INVALID_HANDLE);
+        return false;
+    }
+    let width = i32::from(size as u16 as i16);
+    let height = i32::from((size >> 16) as u16 as i16);
+    let source_x = i32::from(coord as u16 as i16);
+    let source_y = i32::from((coord >> 16) as u16 as i16);
+    let mem = sys.mem();
+    if width <= 0
+        || height <= 0
+        || source_x < 0
+        || source_y < 0
+        || buffer == 0
+        || region_ptr == 0
+        || mem.is_oob::<SMALL_RECT>(region_ptr)
+    {
+        sys.set_last_error(ERROR::INVALID_PARAMETER);
+        return false;
+    }
+    let region = mem.get_pod::<SMALL_RECT>(region_ptr);
+    let mut copied = Vec::new();
+    let mut bounds = (SCREEN_WIDTH, SCREEN_HEIGHT, -1, -1);
+    let left = i32::from(region.Left).max(0);
+    let top = i32::from(region.Top).max(0);
+    let right = i32::from(region.Right).min(SCREEN_WIDTH - 1);
+    let bottom = i32::from(region.Bottom).min(SCREEN_HEIGHT - 1);
+    for y in top..=bottom {
+        let sy = source_y + y - i32::from(region.Top);
+        if sy < 0 || sy >= height {
+            continue;
+        }
+        for x in left..=right {
+            let sx = source_x + x - i32::from(region.Left);
+            if sx < 0 || sx >= width {
+                continue;
+            }
+            let Some(offset) = sy
+                .checked_mul(width)
+                .and_then(|row| row.checked_add(sx))
+                .and_then(|index| u32::try_from(index).ok())
+                .and_then(|index| index.checked_mul(4))
+                .and_then(|offset| buffer.checked_add(offset))
+            else {
+                sys.set_last_error(ERROR::INVALID_PARAMETER);
+                return false;
+            };
+            if mem.is_oob::<u32>(offset) {
+                sys.set_last_error(ERROR::INVALID_PARAMETER);
+                return false;
+            }
+            let mut cell = mem.get_pod::<u32>(offset);
+            if !wide {
+                let unit = decode_legacy(sys.host().code_pages().oem, cell as u8);
+                cell = (cell & 0xFFFF_0000) | u32::from(unit);
+            }
+            copied.push(((y * SCREEN_WIDTH + x) as usize, cell));
+            bounds.0 = bounds.0.min(x);
+            bounds.1 = bounds.1.min(y);
+            bounds.2 = bounds.2.max(x);
+            bounds.3 = bounds.3.max(y);
+        }
+    }
+    if !copied.is_empty() {
+        let mut screen = win32_system::generic_get_state::<ConsoleScreen>(sys);
+        if screen.cells.is_empty() {
+            screen
+                .cells
+                .resize((SCREEN_WIDTH * SCREEN_HEIGHT) as usize, 0);
+        }
+        for (index, cell) in copied {
+            screen.cells[index] = cell;
+        }
+    } else {
+        bounds = (0, 0, -1, -1);
+    }
+    mem.put_pod(
+        region_ptr,
+        SMALL_RECT {
+            Left: bounds.0 as i16,
+            Top: bounds.1 as i16,
+            Right: bounds.2 as i16,
+            Bottom: bounds.3 as i16,
+        },
+    );
+    true
+}
+
+#[win32_derive::dllexport]
+pub fn WriteConsoleOutputA(
+    sys: &dyn System,
+    hConsoleOutput: HANDLE<()>,
+    lpBuffer: u32,
+    dwBufferSize: u32,
+    dwBufferCoord: u32,
+    lpWriteRegion: u32,
+) -> bool {
+    write_console_output(
+        sys,
+        hConsoleOutput,
+        lpBuffer,
+        dwBufferSize,
+        dwBufferCoord,
+        lpWriteRegion,
+        false,
+    )
+}
+
+#[win32_derive::dllexport]
+pub fn WriteConsoleOutputW(
+    sys: &dyn System,
+    hConsoleOutput: HANDLE<()>,
+    lpBuffer: u32,
+    dwBufferSize: u32,
+    dwBufferCoord: u32,
+    lpWriteRegion: u32,
+) -> bool {
+    write_console_output(
+        sys,
+        hConsoleOutput,
+        lpBuffer,
+        dwBufferSize,
+        dwBufferCoord,
+        lpWriteRegion,
+        true,
+    )
+}
 
 #[repr(C)]
 #[derive(Debug)]
