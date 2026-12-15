@@ -26,6 +26,10 @@
   flags; private allocations currently report read/write because the mapping
   model does not retain per-page protection changes. The first 64 KiB is
   reserved, and gaps within the emulator's backing memory report `MEM_FREE`.
+- Embedding hosts can call guest cdecl or stdcall functions and install checked
+  host callbacks for either convention. A stdcall callback's argument count
+  determines the guest stack cleanup; both conventions use the same bounded
+  guest memory access and machine resource limits.
 - When builtin Win32 exports change, regenerate the Rust shims and DLL image
   from the merged implementation. Commit both generated files together and run
   the kernel32 export and portable x86 tests.
