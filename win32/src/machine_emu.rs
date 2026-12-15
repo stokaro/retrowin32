@@ -1402,6 +1402,55 @@ mod tests {
     }
 
     #[test]
+    fn get_file_size_accepts_an_unaligned_high_size_pointer() {
+        let mut machine =
+            Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        let create = kernel32::DLL
+            .shims
+            .iter()
+            .find(|shim| shim.name == "CreateFileA")
+            .unwrap();
+        let size = kernel32::DLL
+            .shims
+            .iter()
+            .find(|shim| shim.name == "GetFileSize")
+            .unwrap();
+        machine.emu.shims.register(0x2_0000, Ok(create));
+        machine.emu.shims.register(0x2_1000, Ok(size));
+
+        {
+            let mem = machine.memory.mem();
+            mem.sub32_mut(0x2_2000, 10).copy_from_slice(b"probe.bin\0");
+            for (index, value) in [0x2_2000, 0x8000_0000, 0, 0, 3, 0x80, 0]
+                .into_iter()
+                .enumerate()
+            {
+                mem.put_pod::<u32>(0x1_0008 + index as u32 * 4, value);
+            }
+        }
+        prime_syscall(&mut machine, 0x2_0000);
+        assert!(machine.run());
+        let handle = machine.emu.x86.cpu().regs.get32(Register::EAX);
+        assert_ne!(handle, u32::MAX);
+
+        let unaligned = 0x2_3001;
+        {
+            let mem = machine.memory.mem();
+            mem.sub32_mut(unaligned - 1, 6).fill(0xA5);
+            mem.put_pod::<u32>(0x1_0008, handle);
+            mem.put_pod::<u32>(0x1_000C, unaligned);
+        }
+        prime_syscall(&mut machine, 0x2_1000);
+        assert!(machine.run());
+        assert_eq!(machine.emu.x86.cpu().regs.get32(Register::EAX), 16);
+        assert_eq!(
+            machine.memory.mem().slice(unaligned - 1..unaligned + 5),
+            &[0xA5, 0, 0, 0, 0, 0xA5]
+        );
+    }
+
+    #[test]
     fn safe_cdecl_callback_reads_and_writes_guest_packets() {
         let limits = MachineLimits {
             memory_bytes: 64 << 20,
