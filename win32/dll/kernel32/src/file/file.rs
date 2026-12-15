@@ -66,8 +66,18 @@ pub fn CreateFileA(
         return HFILE::invalid();
     };
 
-    // If this from_bits fails, it's due to more complex access bits; see ACCESS_MASK in MSDN docs.
-    let mut generic_access = dwDesiredAccess.unwrap();
+    // If this conversion fails, the caller used access-mask bits outside the generic subset
+    // modeled by this implementation.  Guest-controlled arguments must not panic the emulator.
+    let mut generic_access = match dwDesiredAccess {
+        Ok(value) => value,
+        Err(value) => {
+            log::debug!(
+                "CreateFileA({file_name:?}) failed: unsupported dwDesiredAccess {value:#x}"
+            );
+            sys.set_last_error(ERROR::INVALID_PARAMETER);
+            return HFILE::invalid();
+        }
+    };
     let creation_disposition = match dwCreationDisposition {
         Ok(value) => value,
         Err(value) => {
@@ -98,13 +108,32 @@ pub fn CreateFileA(
         create_new: creation_disposition == CreationDisposition::CREATE_NEW,
     };
 
-    let flags = dwFlagsAndAttributes.unwrap();
-    if !(flags.attr & !FileAttribute::NORMAL).is_empty() {
-        unimplemented!("dwFlagsAndAttributes {attr:?}", attr = flags.attr);
+    let flags = match dwFlagsAndAttributes {
+        Ok(value) => value,
+        Err(value) => {
+            log::debug!(
+                "CreateFileA({file_name:?}) failed: invalid dwFlagsAndAttributes {value:#x}"
+            );
+            sys.set_last_error(ERROR::INVALID_PARAMETER);
+            return HFILE::invalid();
+        }
+    };
+
+    // The host filesystem abstraction cannot apply Windows metadata yet.  File attributes are
+    // nevertheless valid CreateFile input (ARCHIVE is common for newly created files), and
+    // Windows ignores supplied attributes when opening an existing file.  Preserve access to the
+    // file while recording the semantic difference instead of panicking the whole emulator.
+    if !flags.attr.is_empty() && flags.attr.bits() != FileAttribute::NORMAL.bits() {
+        log::debug!(
+            "CreateFileA({file_name:?}) does not apply file attributes {attr:?}",
+            attr = flags.attr
+        );
     }
 
     if !hTemplateFile.is_null() {
-        unimplemented!("hTemplateFile {hTemplateFile:?}");
+        log::debug!("CreateFileA({file_name:?}) does not support hTemplateFile {hTemplateFile:?}");
+        sys.set_last_error(ERROR::INVALID_PARAMETER);
+        return HFILE::invalid();
     }
 
     let path = WindowsPath::new(file_name);
@@ -118,6 +147,19 @@ pub fn CreateFileA(
             sys.set_last_error(err);
             HFILE::invalid()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn archive_is_a_valid_create_file_attribute() {
+        let flags = FlagsAndAttributes::try_from(FileAttribute::ARCHIVE.bits()).unwrap();
+
+        assert_eq!(flags.attr.bits(), FileAttribute::ARCHIVE.bits());
+        assert_eq!(flags.flags, 0);
     }
 }
 
@@ -359,22 +401,40 @@ pub fn FlushFileBuffers(sys: &dyn System, hFile: HFILE) -> bool {
 pub fn LockFile(
     sys: &dyn System,
     hFile: HFILE,
-    dwFileOffsetLow: u32,
-    dwFileOffsetHigh: u32,
-    nNumberOfBytesToLockLow: u32,
-    nNumberOfBytesToLockHigh: u32,
+    _dwFileOffsetLow: u32,
+    _dwFileOffsetHigh: u32,
+    _nNumberOfBytesToLockLow: u32,
+    _nNumberOfBytesToLockHigh: u32,
 ) -> bool {
-    todo!()
+    let mut state = get_state(sys);
+    if state.files.get_mut(hFile).is_none() {
+        sys.set_last_error(ERROR::INVALID_HANDLE);
+        return false;
+    }
+
+    // The host file abstraction has no overlapping-process lock primitive.
+    // Validate the handle and model a successful lock inside this isolated
+    // guest process, where all accesses already pass through the same file
+    // object.
+    sys.set_last_error(ERROR::SUCCESS);
+    true
 }
 
 #[win32_derive::dllexport]
 pub fn UnlockFile(
     sys: &dyn System,
     hFile: HFILE,
-    dwFileOffsetLow: u32,
-    dwFileOffsetHigh: u32,
-    nNumberOfBytesToUnlockLow: u32,
-    nNumberOfBytesToUnlockHigh: u32,
+    _dwFileOffsetLow: u32,
+    _dwFileOffsetHigh: u32,
+    _nNumberOfBytesToUnlockLow: u32,
+    _nNumberOfBytesToUnlockHigh: u32,
 ) -> bool {
-    todo!()
+    let mut state = get_state(sys);
+    if state.files.get_mut(hFile).is_none() {
+        sys.set_last_error(ERROR::INVALID_HANDLE);
+        return false;
+    }
+
+    sys.set_last_error(ERROR::SUCCESS);
+    true
 }

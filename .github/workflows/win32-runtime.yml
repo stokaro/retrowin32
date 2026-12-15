@@ -1,0 +1,31 @@
+name: Win32 runtime
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    name: Runtime (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust and rustfmt
+        run: rustup toolchain install 1.96.0 --profile minimal --component rustfmt
+      - name: Check formatting
+        run: cargo +1.96.0 fmt --all -- --check
+      - name: Check kernel32 and its generated exports
+        run: cargo +1.96.0 test --locked -p builtin-kernel32 --features memory/mem-box
+      - name: Check the emulated Win32 runtime
+        run: cargo +1.96.0 test --locked -p win32 --features x86-emu
+      - name: Check the emulator CLI
+        run: cargo +1.96.0 check --locked -p retrowin32 --no-default-features --features x86-emu

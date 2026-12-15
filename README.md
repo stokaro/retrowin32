@@ -7,14 +7,37 @@ Take a win32 `.exe` file and run it in a web browser or a Mac.
 
 See [some demos](https://evmar.github.io/retrowin32/).
 
-## Status
+## Fork maintenance
 
-**I have abandoned retrowin32 in favor of a new approach**.  See
-[my followup emulator Theseus](https://neugierig.org/software/blog/2026/04/theseus.html).
+[Hiewbie](https://github.com/stokaro/hiewbie) uses this fork as its optional
+portable runtime for legacy 32-bit HIEW extension modules (HEMs). It loads
+user-supplied PE32 modules and runs their x86 code on supported hosts, including
+hosts that cannot load a Win32 DLL directly. This lets Hiewbie support plug-ins
+without requiring the user to have 32-bit Windows.
 
-The [hiewbie maintenance profile](NOTICE-HIEWBIE.md) is a deliberately restricted
-fork for running user-supplied legacy HEM modules. It does not resume the
-general Windows-emulator product or change the status of the upstream project.
+The [Hiewbie maintenance profile](NOTICE-HIEWBIE.md) limits what a guest can do.
+Hiewbie selects the allowed Win32 services, supplies host operations, and
+enforces resource budgets. Its allowlist controls which exports a plug-in can
+call.
+
+The fork keeps the original native and browser targets and maintains the x86 and
+PE32 runtime as a general emulator. DLL detach ordering, reentrant host
+callbacks, and safer handling of PE relocations and Win32 arguments are common
+runtime changes. Module filename handling and default code pages are
+configurable by each host. Hiewbie owns its service allowlist and execution
+limits.
+
+PE32 plug-ins have focused compatibility tests. Some Win32 services remain
+partial, including per-thread fiber-local storage and `CT_CTYPE1` character
+classification. See [Working on the fork](HACKING.md#working-on-the-fork) to
+contribute to `main`.
+
+## Upstream status
+
+The [original retrowin32 author](https://github.com/evmar/retrowin32) ended
+development in favor of
+[Theseus](https://neugierig.org/software/blog/2026/04/theseus.html). The
+milestones below describe the original emulator.
 
 Can run a few programs, including console, win32 GUI, and DirectX. Likely will
 fail if given a program I haven't worked on yet.

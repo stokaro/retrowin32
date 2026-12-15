@@ -2,6 +2,7 @@ use super::get_state;
 use super::stdio::{STDERR_HFILE, STDIN_HFILE, STDOUT_HFILE};
 use crate::FILETIME;
 use bitflags::bitflags;
+use memory::{Extensions, ExtensionsMut};
 use win32_system::{System, host};
 use win32_winapi::{ERROR, Str16, WindowsPath, calling_convention::ABIReturn};
 
@@ -159,23 +160,43 @@ pub fn SetFilePointer(
     sys: &dyn System,
     hFile: HFILE,
     lDistanceToMove: i32,
-    mut lpDistanceToMoveHigh: Option<&mut i32>,
+    lpDistanceToMoveHigh: u32,
     dwMoveMethod: Result<FILE, u32>,
 ) -> u32 {
-    let mut lDistanceToMove = lDistanceToMove as i64;
-    if let Some(high) = &mut lpDistanceToMoveHigh {
-        lDistanceToMove |= (**high as i64) << 32;
-    }
+    let high = if lpDistanceToMoveHigh == 0 {
+        None
+    } else {
+        let mem = sys.mem();
+        if mem.is_oob::<i32>(lpDistanceToMoveHigh) {
+            log::debug!(
+                "SetFilePointer({hFile:?}) invalid high-distance pointer {lpDistanceToMoveHigh:#010x}"
+            );
+            sys.set_last_error(ERROR::INVALID_PARAMETER);
+            return u32::MAX;
+        }
+        Some(mem.get_pod::<i32>(lpDistanceToMoveHigh))
+    };
+    let lDistanceToMove = match high {
+        Some(high) => ((high as i64) << 32) | i64::from(lDistanceToMove as u32),
+        None => i64::from(lDistanceToMove),
+    };
     let mut state = get_state(sys);
     let Some(file) = state.files.get_mut(hFile) else {
         log::debug!("SetFilePointer({hFile:?}) unknown handle");
         sys.set_last_error(ERROR::INVALID_HANDLE);
         return u32::MAX;
     };
-    let seek = match dwMoveMethod.unwrap() {
-        FILE::BEGIN => std::io::SeekFrom::Start(lDistanceToMove as u64),
-        FILE::CURRENT => std::io::SeekFrom::Current(lDistanceToMove),
-        FILE::END => std::io::SeekFrom::End(lDistanceToMove),
+    let seek = match dwMoveMethod {
+        Err(value) => {
+            log::debug!("SetFilePointer({hFile:?}) invalid move method {value}");
+            sys.set_last_error(ERROR::INVALID_PARAMETER);
+            return u32::MAX;
+        }
+        Ok(method) => match method {
+            FILE::BEGIN => std::io::SeekFrom::Start(lDistanceToMove as u64),
+            FILE::CURRENT => std::io::SeekFrom::Current(lDistanceToMove),
+            FILE::END => std::io::SeekFrom::End(lDistanceToMove),
+        },
     };
     let pos = match file.seek(seek) {
         Ok(pos) => pos,
@@ -185,8 +206,9 @@ pub fn SetFilePointer(
             return u32::MAX;
         }
     };
-    if let Some(high) = lpDistanceToMoveHigh {
-        *high = (pos >> 32) as i32;
+    if lpDistanceToMoveHigh != 0 {
+        sys.mem()
+            .put_pod::<i32>(lpDistanceToMoveHigh, (pos >> 32) as i32);
     } else if pos >> 32 != 0 {
         log::debug!("SetFilePointer({hFile:?}) overflow");
         sys.set_last_error(ERROR::INVALID_DATA);

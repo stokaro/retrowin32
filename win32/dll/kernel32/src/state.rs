@@ -1,4 +1,4 @@
-use super::{HEVENT, Thread, command_line, init::init_peb, loader::Module};
+use super::{HEVENT, Thread, command_line, init::init_peb, loader::Module, thread::FlsSlot};
 use crate::loader;
 use std::{collections::HashMap, rc::Rc, sync::Arc};
 use win32_system::{Event, System, generic_get_state, memory::Memory};
@@ -48,6 +48,9 @@ pub struct State {
     pub cmdline: command_line::State,
 
     pub modules: HashMap<HMODULE, Module>,
+
+    pub(crate) fls_slots: HashMap<usize, FlsSlot>,
+    pub(crate) fls_generation: u32,
 
     // There is a collection of handle types that are all from the same key space,
     // because they can be passed to the various Wait functions.

@@ -14,13 +14,17 @@ pub struct Env {
     // return a GUI subsystem, kind of like how Audio is set up.
     gui: RefCell<Option<GUI>>,
     time: Time,
+    module_extensions: Vec<String>,
+    code_pages: win32::host::CodePages,
 }
 
 impl Env {
-    pub fn new() -> Self {
+    pub fn new(module_extensions: Vec<String>, code_pages: win32::host::CodePages) -> Self {
         Env {
             gui: RefCell::new(None),
             time: Time::new(),
+            module_extensions,
+            code_pages,
         }
     }
 
@@ -34,6 +38,14 @@ impl Env {
 }
 
 impl win32::host::Host for Env {
+    fn module_extensions(&self) -> &[String] {
+        &self.module_extensions
+    }
+
+    fn code_pages(&self) -> win32::host::CodePages {
+        self.code_pages
+    }
+
     fn exit(&self, status: u32) {
         std::process::exit(status as i32);
     }
@@ -42,8 +54,8 @@ impl win32::host::Host for Env {
         self.time.ticks()
     }
 
-    fn system_time(&self) -> chrono::DateTime<chrono::Local> {
-        chrono::Local::now()
+    fn system_time(&self) -> chrono::DateTime<chrono::FixedOffset> {
+        chrono::Local::now().fixed_offset()
     }
 
     fn get_message(&self) -> Option<win32::host::Message> {
@@ -77,8 +89,4 @@ impl win32::host::Host for Env {
     ) -> Box<dyn win32::host::Audio> {
         self.ensure_gui().init_audio(sample_rate, callback)
     }
-}
-
-pub fn new_host() -> Env {
-    Env::new()
 }

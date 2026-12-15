@@ -62,14 +62,18 @@ mod tests {
     #[test]
     fn resolves_fibers_api_set_to_kernel32() {
         assert_eq!(
-            resolve_dll(&[], "api-ms-win-core-fibers-l1-1-1.dll").name(),
+            resolve_dll(&[], "api-ms-win-core-fibers-l1-1-1.dll", &[]).name(),
             "kernel32.dll"
         );
     }
 }
 
-pub fn resolve_dll(external_dlls: &[String], filename: &str) -> DLLResolution {
-    let mut filename = kernel32::loader::normalize_module_name(filename);
+pub fn resolve_dll(
+    external_dlls: &[String],
+    filename: &str,
+    extensions: &[String],
+) -> DLLResolution {
+    let mut filename = kernel32::loader::normalize_module_name(filename, extensions);
     if filename.starts_with("api-") {
         match apiset(&filename) {
             Some(name) => filename = name.to_string(),

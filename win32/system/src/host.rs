@@ -142,14 +142,50 @@ pub trait FileSystem {
     fn remove_dir(&self, path: &WindowsPath) -> Result<(), ERROR>;
 }
 
+/// Single-byte encodings supported for a guest's default code pages.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LegacyCodePage {
+    Ibm437 = 437,
+    Windows1252 = 1252,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CodePages {
+    pub ansi: LegacyCodePage,
+    pub oem: LegacyCodePage,
+}
+
+impl Default for CodePages {
+    fn default() -> Self {
+        Self {
+            ansi: LegacyCodePage::Windows1252,
+            oem: LegacyCodePage::Ibm437,
+        }
+    }
+}
+
 /// Interface expected of the host platform, implemented by e.g. the browser or SDL.
 pub trait Host: FileSystem {
+    /// Extra module suffixes to preserve when a host opts into a fixed list.
+    /// An empty list preserves any explicit suffix. `.dll` and `.exe` are
+    /// always recognized. Hosts must keep the list stable for a machine's
+    /// lifetime. This setting does not grant filesystem access.
+    fn module_extensions(&self) -> &[String] {
+        &[]
+    }
+
+    /// ANSI and OEM defaults reported to the guest.
+    fn code_pages(&self) -> CodePages {
+        CodePages::default()
+    }
+
     /// Note: use System.exit() for process exit, which may forward to this.
     fn exit(&self, status: u32);
 
     /// Get an arbitrary time counter, measured in milliseconds.
     fn ticks(&self) -> u32;
-    fn system_time(&self) -> chrono::DateTime<chrono::Local>;
+    fn system_time(&self) -> chrono::DateTime<chrono::FixedOffset>;
 
     /// Get the next pending message, or None if no message waiting.
     fn get_message(&self) -> Option<Message>;

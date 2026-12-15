@@ -6,7 +6,11 @@ use crate::{
 };
 use builtin_kernel32 as kernel32;
 use memory::{Extensions, ExtensionsMut, Mem, MemImpl};
-use std::collections::{HashMap, HashSet};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 use win32_system::{dll::Handler, host, memory::Memory};
 use win32_winapi::calling_convention::ABIReturn;
 
@@ -33,7 +37,7 @@ pub struct MachineLimits {
 /// The callback never receives the emulator's raw pointers.  This keeps host
 /// adapters safe even when the guest supplies an invalid packet address.
 pub struct GuestCall<'a> {
-    memory: memory::Mem<'a>,
+    machine: &'a mut Machine,
     stack_args: u32,
 }
 
@@ -56,16 +60,29 @@ impl GuestCall<'_> {
     }
 
     pub fn read(&self, address: u32, length: usize) -> Result<&[u8], GuestMemoryError> {
-        let end = checked_guest_range(self.memory.len(), address, length)?;
-        Ok(self.memory.slice(address..end))
+        let memory = self.machine.memory.mem();
+        let end = checked_guest_range(memory.len(), address, length)?;
+        Ok(memory.slice(address..end))
     }
 
     pub fn write(&mut self, address: u32, bytes: &[u8]) -> Result<(), GuestMemoryError> {
-        let end = checked_guest_range(self.memory.len(), address, bytes.len())?;
-        self.memory
+        let memory = self.machine.memory.mem();
+        let end = checked_guest_range(memory.len(), address, bytes.len())?;
+        memory
             .sub32_mut(address, end - address)
             .copy_from_slice(bytes);
         Ok(())
+    }
+
+    /// Call one cdecl guest callback before returning from the current host
+    /// callback.
+    ///
+    /// The nested call uses the current guest thread and therefore preserves
+    /// the suspended caller's stack and registers. Machine instruction,
+    /// host-call, and bulk-memory limits continue to apply.
+    pub fn call_cdecl(&mut self, function: u32, arguments: Vec<u32>) -> Result<u32, String> {
+        self.machine
+            .call_cdecl_from_host_callback(function, arguments)
     }
 }
 
@@ -117,15 +134,19 @@ impl std::fmt::Display for GuestMemoryError {
 impl std::error::Error for GuestMemoryError {}
 
 /// A safe host callback reached through a cdecl function pointer in the guest.
+///
+/// A guest callback may call the same host function again before its outer call
+/// returns. Implementations therefore use shared state with explicit interior
+/// mutability instead of relying on exclusive access to the callback itself.
 pub trait GuestCallback {
-    fn call(&mut self, call: GuestCall<'_>) -> Result<u32, String>;
+    fn call(&self, call: GuestCall<'_>) -> Result<u32, String>;
 }
 
 impl<F> GuestCallback for F
 where
-    F: FnMut(GuestCall<'_>) -> Result<u32, String>,
+    F: Fn(GuestCall<'_>) -> Result<u32, String>,
 {
-    fn call(&mut self, call: GuestCall<'_>) -> Result<u32, String> {
+    fn call(&self, call: GuestCall<'_>) -> Result<u32, String> {
         self(call)
     }
 }
@@ -235,7 +256,7 @@ pub struct Emulator {
     limits: MachineLimits,
     host_calls: usize,
     process_initialized: bool,
-    callbacks: HashMap<u32, Box<dyn GuestCallback>>,
+    callbacks: HashMap<u32, Rc<dyn GuestCallback>>,
     allowed_shims: Option<HashSet<String>>,
     task_running: bool,
     task_result: Option<Result<u32, String>>,
@@ -385,9 +406,9 @@ impl MachineX<Emulator> {
 
     /// Install a cdecl guest function that dispatches to a safe host callback.
     ///
-    /// The returned 32-bit address can be stored in a guest ABI structure, for
-    /// example as HEM's `HiewGate` function pointer.  The guest retains its own
-    /// arguments, as required by cdecl.
+    /// The returned 32-bit address can be stored as a function pointer in a
+    /// guest ABI structure. The guest retains its arguments, as required by
+    /// cdecl.
     pub fn install_cdecl_callback(
         &mut self,
         callback: impl GuestCallback + 'static,
@@ -410,7 +431,7 @@ impl MachineX<Emulator> {
         self.memory
             .labels
             .insert(stub, "host cdecl callback".into());
-        self.emu.callbacks.insert(stub, Box::new(callback));
+        self.emu.callbacks.insert(stub, Rc::new(callback));
         Ok(stub)
     }
 
@@ -429,6 +450,31 @@ impl MachineX<Emulator> {
         self.emu.x86.cpu_mut().call_async(Box::pin(async move {
             let machine = unsafe { &mut *machine };
             let result = kernel32::loader::load_dll(machine, &module_name)
+                .await
+                .map(|module| module.to_raw())
+                .map_err(|error| error.to_string());
+            machine.finish_task(result);
+            0xFFFF_FFF0
+        }));
+        Ok(())
+    }
+
+    /// Begin running a DLL's process-detach entry point and unregister it.
+    ///
+    /// Drive the machine with [`Machine::run`] until it stops, then retrieve
+    /// the detached module handle with [`Machine::take_task_result`]. The
+    /// image remains mapped until the machine is discarded.
+    pub fn start_unload_dll(&mut self, module_name: String) -> Result<(), TaskStartError> {
+        self.start_task()?;
+        if self.emu.x86.cpus.is_empty() {
+            self.emu.task_running = false;
+            return Err(TaskStartError::NoGuestThread);
+        }
+
+        let machine = self as *mut Machine;
+        self.emu.x86.cpu_mut().call_async(Box::pin(async move {
+            let machine = unsafe { &mut *machine };
+            let result = kernel32::loader::unload_dll(machine, &module_name)
                 .await
                 .map(|module| module.to_raw())
                 .map_err(|error| error.to_string());
@@ -458,6 +504,40 @@ impl MachineX<Emulator> {
             0xFFFF_FFF0
         }));
         Ok(())
+    }
+
+    fn call_cdecl_from_host_callback(
+        &mut self,
+        function: u32,
+        arguments: Vec<u32>,
+    ) -> Result<u32, String> {
+        if function == 0 {
+            return Err("nested guest callback address is null".into());
+        }
+        let resume = self.emu.x86.cpu().regs.eip;
+        let result = Rc::new(Cell::new(None));
+        let completed = Rc::clone(&result);
+        let machine = self as *mut Machine;
+        self.emu.x86.cpu_mut().call_async(Box::pin(async move {
+            // SAFETY: this future is polled only by the same machine before
+            // `call_cdecl_from_host_callback` returns.
+            let machine = unsafe { &mut *machine };
+            let value = machine.call_x86_cdecl(function, arguments).await;
+            completed.set(Some(value));
+            resume
+        }));
+
+        while result.get().is_none() {
+            if !self.run() {
+                return Err(format!(
+                    "nested guest callback stopped: status={:?}",
+                    self.emu.status
+                ));
+            }
+        }
+        result
+            .get()
+            .ok_or_else(|| "nested guest callback did not return".into())
     }
 
     pub fn export_address(&self, module: &str, name: &str) -> Option<u32> {
@@ -710,12 +790,11 @@ impl MachineX<Emulator> {
             return;
         };
 
-        if let Some(mut callback) = self.emu.callbacks.remove(&shim_addr) {
+        if let Some(callback) = self.emu.callbacks.get(&shim_addr).cloned() {
             let result = callback.call(GuestCall {
-                memory: self.memory.mem(),
+                machine: self,
                 stack_args,
             });
-            self.emu.callbacks.insert(shim_addr, callback);
             match result {
                 Ok(value) => self.post_syscall(ABIReturn::U32(value)),
                 Err(message) => {
@@ -913,6 +992,7 @@ mod tests {
     use super::*;
     use memory::ExtensionsMut;
     use win32_system::{System, dll::Shim};
+    use win32_winapi::HMODULE;
     use x86::Register;
 
     unsafe fn test_shim(_sys: &mut dyn System, _stack_args: u32) -> ABIReturn {
@@ -932,7 +1012,51 @@ mod tests {
         cpu.state = x86::CPUState::SysCall;
     }
 
-    struct NoHost;
+    #[derive(Default)]
+    struct NoHost {
+        module_extensions: Vec<String>,
+        module_fixture: bool,
+    }
+
+    struct TestFile(std::io::Cursor<Vec<u8>>);
+
+    impl std::io::Read for TestFile {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read(buf)
+        }
+    }
+
+    impl std::io::Write for TestFile {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.write(buf)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.0.flush()
+        }
+    }
+
+    impl std::io::Seek for TestFile {
+        fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+            self.0.seek(pos)
+        }
+    }
+
+    impl host::File for TestFile {
+        fn stat(&self) -> Result<host::Stat, host::ERROR> {
+            Ok(host::Stat {
+                kind: host::StatKind::File,
+                size: self.0.get_ref().len() as u64,
+                atime: 0,
+                ctime: 0,
+                mtime: 0,
+            })
+        }
+
+        fn set_len(&self, _len: u64) -> Result<(), host::ERROR> {
+            unreachable!()
+        }
+    }
 
     impl host::FileSystem for NoHost {
         fn current_dir(&self) -> Result<host::WindowsPathBuf, host::ERROR> {
@@ -941,10 +1065,18 @@ mod tests {
 
         fn open(
             &self,
-            _path: &host::WindowsPath,
+            path: &host::WindowsPath,
             _options: host::FileOptions,
         ) -> Result<Box<dyn host::File>, host::ERROR> {
-            unreachable!()
+            let bytes = if self.module_fixture {
+                if path.file_name() != Some(b"probe.widget") {
+                    return Err(host::ERROR::FILE_NOT_FOUND);
+                }
+                builtin_retrowin32_test::DLL.raw.to_vec()
+            } else {
+                vec![0; 16]
+            };
+            Ok(Box::new(TestFile(std::io::Cursor::new(bytes))))
         }
 
         fn stat(&self, _path: &host::WindowsPath) -> Result<host::Stat, host::ERROR> {
@@ -972,6 +1104,10 @@ mod tests {
     }
 
     impl host::Host for NoHost {
+        fn module_extensions(&self) -> &[String] {
+            &self.module_extensions
+        }
+
         fn exit(&self, _status: u32) {
             unreachable!()
         }
@@ -980,7 +1116,7 @@ mod tests {
             unreachable!()
         }
 
-        fn system_time(&self) -> chrono::DateTime<chrono::Local> {
+        fn system_time(&self) -> chrono::DateTime<chrono::FixedOffset> {
             unreachable!()
         }
 
@@ -1052,7 +1188,7 @@ mod tests {
             host_calls: None,
             bulk_memory_bytes: None,
         };
-        let mut machine = Machine::with_limits(Box::new(NoHost), limits).unwrap();
+        let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
         machine
             .memory
             .mem()
@@ -1084,7 +1220,7 @@ mod tests {
             host_calls: None,
             bulk_memory_bytes: Some(16),
         };
-        let mut machine = Machine::with_limits(Box::new(NoHost), limits).unwrap();
+        let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
         machine
             .memory
             .mem()
@@ -1120,7 +1256,7 @@ mod tests {
             host_calls: Some(0),
             bulk_memory_bytes: None,
         };
-        let mut machine = Machine::with_limits(Box::new(NoHost), limits).unwrap();
+        let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
         machine.emu.x86.new_cpu().state = x86::CPUState::SysCall;
 
         assert!(!machine.run());
@@ -1135,7 +1271,8 @@ mod tests {
 
     #[test]
     fn no_runnable_cpu_becomes_a_stable_error() {
-        let mut machine = Machine::with_limits(Box::new(NoHost), MachineLimits::default()).unwrap();
+        let mut machine =
+            Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();
         machine.emu.x86.new_cpu().state = x86::CPUState::Free;
 
         assert!(!machine.run());
@@ -1149,7 +1286,8 @@ mod tests {
 
     #[test]
     fn unknown_shim_reference_becomes_a_stable_error() {
-        let mut machine = Machine::with_limits(Box::new(NoHost), MachineLimits::default()).unwrap();
+        let mut machine =
+            Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();
         prime_syscall(&mut machine, 0x2_0000);
 
         assert!(!machine.run());
@@ -1163,7 +1301,8 @@ mod tests {
 
     #[test]
     fn invalid_shim_stack_becomes_a_stable_error() {
-        let mut machine = Machine::with_limits(Box::new(NoHost), MachineLimits::default()).unwrap();
+        let mut machine =
+            Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();
         let cpu = machine.emu.x86.new_cpu();
         cpu.regs.set32(Register::ESP, u32::MAX - 1);
         cpu.state = x86::CPUState::SysCall;
@@ -1179,7 +1318,8 @@ mod tests {
 
     #[test]
     fn restricted_shim_is_rejected_before_dispatch() {
-        let mut machine = Machine::with_limits(Box::new(NoHost), MachineLimits::default()).unwrap();
+        let mut machine =
+            Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();
         machine.emu.shims.register(0x2_0000, Ok(&TEST_SHIM));
         machine.restrict_shims(std::iter::empty::<&str>());
         prime_syscall(&mut machine, 0x2_0000);
@@ -1195,13 +1335,70 @@ mod tests {
 
     #[test]
     fn restricted_shim_profile_dispatches_an_allowed_service() {
-        let mut machine = Machine::with_limits(Box::new(NoHost), MachineLimits::default()).unwrap();
+        let mut machine =
+            Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();
         machine.emu.shims.register(0x2_0000, Ok(&TEST_SHIM));
         machine.restrict_shims(["TestShim"]);
         prime_syscall(&mut machine, 0x2_0000);
 
         assert!(machine.run());
         assert_eq!(machine.emu.x86.cpu().regs.get32(Register::EAX), 42);
+    }
+
+    #[test]
+    fn set_file_pointer_accepts_an_unaligned_high_distance_pointer() {
+        let mut machine =
+            Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        let create = kernel32::DLL
+            .shims
+            .iter()
+            .find(|shim| shim.name == "CreateFileA")
+            .unwrap();
+        let seek = kernel32::DLL
+            .shims
+            .iter()
+            .find(|shim| shim.name == "SetFilePointer")
+            .unwrap();
+        machine.emu.shims.register(0x2_0000, Ok(create));
+        machine.emu.shims.register(0x2_1000, Ok(seek));
+
+        {
+            let mem = machine.memory.mem();
+            mem.sub32_mut(0x2_2000, 10).copy_from_slice(b"probe.bin\0");
+            for (index, value) in [0x2_2000, 0x8000_0000, 0, 0, 3, 0x80, 0]
+                .into_iter()
+                .enumerate()
+            {
+                mem.put_pod::<u32>(0x1_0008 + index as u32 * 4, value);
+            }
+        }
+        prime_syscall(&mut machine, 0x2_0000);
+        assert!(machine.run());
+        let handle = machine.emu.x86.cpu().regs.get32(Register::EAX);
+        assert_ne!(handle, u32::MAX);
+
+        let unaligned = 0x2_3001;
+        {
+            let mem = machine.memory.mem();
+            mem.put_pod::<i32>(unaligned, 0);
+            for (index, value) in [handle, 7, unaligned, 0].into_iter().enumerate() {
+                mem.put_pod::<u32>(0x1_0008 + index as u32 * 4, value);
+            }
+        }
+        prime_syscall(&mut machine, 0x2_1000);
+        assert!(machine.run());
+        assert_eq!(machine.emu.x86.cpu().regs.get32(Register::EAX), 7);
+        assert_eq!(machine.memory.mem().get_pod::<i32>(unaligned), 0);
+
+        {
+            let mem = machine.memory.mem();
+            mem.put_pod::<i32>(unaligned, 1);
+        }
+        prime_syscall(&mut machine, 0x2_1000);
+        assert!(machine.run());
+        assert_eq!(machine.emu.x86.cpu().regs.get32(Register::EAX), 7);
+        assert_eq!(machine.memory.mem().get_pod::<i32>(unaligned), 1);
     }
 
     #[test]
@@ -1212,7 +1409,7 @@ mod tests {
             host_calls: Some(1),
             bulk_memory_bytes: None,
         };
-        let mut machine = Machine::with_limits(Box::new(NoHost), limits).unwrap();
+        let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
         machine.prepare_process("probe.exe".into()).unwrap();
         let callback = machine
             .install_cdecl_callback(|mut call: GuestCall<'_>| {
@@ -1241,9 +1438,125 @@ mod tests {
     }
 
     #[test]
+    fn fiber_local_slots_are_bounded_and_reuse_starts_empty() {
+        use builtin_kernel32::thread::{
+            FlsAlloc, FlsFree, FlsGetValue, FlsSetValue, TlsAlloc, TlsGetValue, TlsSetValue,
+        };
+        use std::{
+            future::Future,
+            pin::pin,
+            task::{Context, Poll, Waker},
+        };
+
+        let limits = MachineLimits {
+            memory_bytes: 64 << 20,
+            ..Default::default()
+        };
+        let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        machine.emu.x86.new_cpu();
+        machine.new_thread_impl(false, 1 << 20, 0, &[]);
+
+        let tls = TlsAlloc(&machine);
+        assert!(TlsSetValue(&mut machine, tls, 77));
+        let fls = FlsAlloc(&mut machine, 0);
+        assert_eq!(FlsGetValue(&mut machine, fls), 0);
+        assert!(FlsSetValue(&mut machine, fls, 42));
+        assert_eq!(FlsGetValue(&mut machine, fls), 42);
+        assert!(!FlsSetValue(&mut machine, u32::MAX, 1));
+        for expected in 1..64 {
+            assert_eq!(FlsAlloc(&mut machine, 0), expected);
+        }
+        assert_eq!(FlsAlloc(&mut machine, 0), u32::MAX);
+
+        let mut context = Context::from_waker(Waker::noop());
+        assert_eq!(
+            pin!(FlsFree(&mut machine, fls)).poll(&mut context),
+            Poll::Ready(true)
+        );
+        assert_eq!(
+            pin!(FlsFree(&mut machine, fls)).poll(&mut context),
+            Poll::Ready(false)
+        );
+        assert_eq!(FlsAlloc(&mut machine, 0), fls);
+        assert_eq!(FlsGetValue(&mut machine, fls), 0);
+        assert_eq!(TlsGetValue(&mut machine, tls), 77);
+    }
+
+    #[test]
+    fn safe_host_callback_calls_a_nested_guest_cdecl_function() {
+        let limits = MachineLimits {
+            memory_bytes: 64 << 20,
+            instructions: Some(1_000),
+            host_calls: Some(2),
+            bulk_memory_bytes: None,
+        };
+        let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        let callback = machine
+            .install_cdecl_callback(|mut call: GuestCall<'_>| {
+                let line = call.argument_u32(0).map_err(|error| error.to_string())?;
+                let data = call.argument_u32(1).map_err(|error| error.to_string())?;
+                call.call_cdecl(line, vec![2, data])
+            })
+            .unwrap();
+        // mov eax,[esp+4]; add eax,[esp+8]; ret
+        let line = machine
+            .allocate_guest_bytes(&[0x8B, 0x44, 0x24, 0x04, 0x03, 0x44, 0x24, 0x08, 0xC3])
+            .unwrap();
+        machine.emu.x86.new_cpu();
+        machine.new_thread_impl(false, 1 << 20, 0, &[]);
+
+        machine.start_guest_call(callback, vec![line, 40]).unwrap();
+        run_bounded(&mut machine);
+
+        assert_eq!(machine.take_task_result().unwrap().unwrap(), 42);
+        assert_eq!(machine.host_call_count(), 1);
+    }
+
+    #[test]
+    fn safe_host_callback_may_reenter_the_same_callback_from_guest_code() {
+        let limits = MachineLimits {
+            memory_bytes: 64 << 20,
+            instructions: Some(1_000),
+            host_calls: Some(2),
+            bulk_memory_bytes: None,
+        };
+        let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        // mov eax,[esp+4]; push 41; call eax; add esp,4; ret
+        let line = machine
+            .allocate_guest_bytes(&[
+                0x8B, 0x44, 0x24, 0x04, 0x6A, 0x29, 0xFF, 0xD0, 0x83, 0xC4, 0x04, 0xC3,
+            ])
+            .unwrap();
+        let callback_address = Rc::new(Cell::new(0));
+        let nested_address = Rc::clone(&callback_address);
+        let callback = machine
+            .install_cdecl_callback(move |mut call: GuestCall<'_>| {
+                let argument = call.argument_u32(0).map_err(|error| error.to_string())?;
+                if argument == 41 {
+                    Ok(42)
+                } else {
+                    call.call_cdecl(argument, vec![nested_address.get()])
+                }
+            })
+            .unwrap();
+        callback_address.set(callback);
+        machine.emu.x86.new_cpu();
+        machine.new_thread_impl(false, 1 << 20, 0, &[]);
+
+        machine.start_guest_call(callback, vec![line]).unwrap();
+        run_bounded(&mut machine);
+
+        assert_eq!(machine.take_task_result().unwrap().unwrap(), 42);
+        assert_eq!(machine.host_call_count(), 2);
+    }
+
+    #[test]
     fn safe_cdecl_callback_rejects_an_invalid_guest_packet() {
         let mut machine = Machine::with_limits(
-            Box::new(NoHost),
+            Box::new(NoHost::default()),
             MachineLimits {
                 memory_bytes: 64 << 20,
                 instructions: Some(100),
@@ -1280,7 +1593,7 @@ mod tests {
     #[test]
     fn portable_dll_lifecycle_loads_then_calls_a_host_callback() {
         let mut machine = Machine::with_limits(
-            Box::new(NoHost),
+            Box::new(NoHost::default()),
             MachineLimits {
                 memory_bytes: 64 << 20,
                 instructions: Some(50_000),
@@ -1330,6 +1643,106 @@ mod tests {
         run_bounded(&mut machine);
 
         assert_eq!(machine.take_task_result().unwrap().unwrap(), 0x159);
+
+        machine
+            .start_unload_dll("retrowin32_test.dll".into())
+            .unwrap();
+        run_bounded(&mut machine);
+        assert_eq!(machine.take_task_result().unwrap().unwrap(), module);
+        assert!(
+            machine
+                .export_address("retrowin32_test.dll", "retrowin32_test_callback1")
+                .is_none()
+        );
+        assert!(machine.module_image_range("retrowin32_test.dll").is_none());
+    }
+
+    #[test]
+    fn host_module_extension_is_used_for_load_lookup_and_detach() {
+        let host = NoHost {
+            module_extensions: vec!["widget".into()],
+            module_fixture: true,
+        };
+        let mut machine = Machine::with_limits(Box::new(host), MachineLimits::default()).unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        assert_eq!(machine.resolve_dll("PROBE.CPL").name(), "probe.cpl.dll");
+        assert_eq!(machine.resolve_dll("PROBE.WIDGET").name(), "probe.widget");
+
+        machine.start_load_dll("PROBE.WIDGET".into()).unwrap();
+        run_bounded(&mut machine);
+        let module = machine.take_task_result().unwrap().unwrap();
+        assert_ne!(module, 0);
+        assert!(machine.module_image_range("probe.widget").is_some());
+        machine.start_unload_dll("probe.WIDGET".into()).unwrap();
+        run_bounded(&mut machine);
+        assert_eq!(machine.take_task_result().unwrap().unwrap(), module);
+        assert!(machine.module_image_range("probe.widget").is_none());
+    }
+
+    #[test]
+    fn portable_dll_lifecycle_calls_process_detach_once() {
+        let mut machine = Machine::with_limits(
+            Box::new(NoHost::default()),
+            MachineLimits {
+                memory_bytes: 64 << 20,
+                instructions: Some(50_000),
+                host_calls: Some(16),
+                bulk_memory_bytes: None,
+            },
+        )
+        .unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        machine
+            .start_load_dll("retrowin32_test.dll".into())
+            .unwrap();
+        run_bounded(&mut machine);
+        machine.take_task_result().unwrap().unwrap();
+
+        let recorded = machine.allocate_guest_bytes(&[0; 12]).unwrap();
+        let mut entry = Vec::new();
+        for (stack_offset, destination) in [(4u8, recorded), (8, recorded + 4), (12, recorded + 8)]
+        {
+            entry.extend_from_slice(&[0x8B, 0x44, 0x24, stack_offset]); // mov eax,[esp+n]
+            entry.push(0xA3); // mov [absolute],eax
+            entry.extend_from_slice(&destination.to_le_bytes());
+        }
+        entry.extend_from_slice(&[0xB8, 1, 0, 0, 0]); // mov eax,1
+        entry.extend_from_slice(&[0xC2, 12, 0]); // ret 12 (stdcall)
+        let entry_point = machine.allocate_guest_bytes(&entry).unwrap();
+        let image_base = 0x50_0000;
+        kernel32::get_state(&machine).modules.insert(
+            HMODULE::from_raw(image_base),
+            kernel32::loader::Module {
+                name: "lifecycle.dll".into(),
+                image_base,
+                image_size: 0x1000,
+                entry_point: Some(entry_point),
+                ..Default::default()
+            },
+        );
+
+        machine.start_unload_dll("lifecycle.dll".into()).unwrap();
+        run_bounded(&mut machine);
+        assert_eq!(machine.take_task_result().unwrap().unwrap(), image_base);
+        assert_eq!(
+            machine.read_guest_bytes(recorded, 12).unwrap(),
+            [
+                image_base.to_le_bytes(),
+                0u32.to_le_bytes(),
+                0u32.to_le_bytes(),
+            ]
+            .concat()
+        );
+        assert!(machine.module_image_range("lifecycle.dll").is_none());
+
+        machine.write_guest_bytes(recorded, &[0xFF; 12]).unwrap();
+        machine.start_unload_dll("lifecycle.dll".into()).unwrap();
+        run_bounded(&mut machine);
+        assert_eq!(
+            machine.take_task_result().unwrap().unwrap_err(),
+            "\"lifecycle.dll\" is not loaded"
+        );
+        assert_eq!(machine.read_guest_bytes(recorded, 12).unwrap(), [0xFF; 12]);
     }
 
     fn run_bounded(machine: &mut Machine) {

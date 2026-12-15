@@ -29,6 +29,18 @@ struct Args {
     #[argh(option)]
     external_dll: Vec<String>,
 
+    /// preserve these module extensions in addition to dll and exe; repeat for each extension
+    #[argh(option, from_str_fn(parse_module_extension))]
+    module_extension: Vec<String>,
+
+    /// guest ANSI code page: 437 or 1252 (defaults to 1252)
+    #[argh(option, from_str_fn(parse_legacy_code_page))]
+    ansi_code_page: Option<win32::host::LegacyCodePage>,
+
+    /// guest OEM code page: 437 or 1252 (defaults to 437)
+    #[argh(option, from_str_fn(parse_legacy_code_page))]
+    oem_code_page: Option<win32::host::LegacyCodePage>,
+
     /// winapi systems to trace; see HACKING.md for docs
     #[argh(option)]
     win32_trace: Option<String>,
@@ -68,6 +80,27 @@ struct Args {
     /// command line to run
     #[argh(positional, greedy)]
     cmdline: Vec<String>,
+}
+
+fn parse_module_extension(value: &str) -> Result<String, String> {
+    let extension = value.strip_prefix('.').unwrap_or(value);
+    if extension.is_empty()
+        || !extension
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+    {
+        return Err(format!("invalid module extension {value:?}"));
+    }
+    Ok(extension.to_ascii_lowercase())
+}
+
+fn parse_legacy_code_page(value: &str) -> Result<win32::host::LegacyCodePage, String> {
+    use win32::host::LegacyCodePage;
+    match value {
+        "437" => Ok(LegacyCodePage::Ibm437),
+        "1252" => Ok(LegacyCodePage::Windows1252),
+        _ => Err(format!("unsupported legacy code page {value:?}")),
+    }
 }
 
 #[cfg(any(feature = "x86-emu", feature = "x86-unicorn"))]
@@ -163,7 +196,12 @@ fn main() -> anyhow::Result<ExitCode> {
 
     win32::trace::set_scheme(args.win32_trace.as_deref().unwrap_or("-"));
 
-    let host = host::new_host();
+    let defaults = win32::host::CodePages::default();
+    let code_pages = win32::host::CodePages {
+        ansi: args.ansi_code_page.unwrap_or(defaults.ansi),
+        oem: args.oem_code_page.unwrap_or(defaults.oem),
+    };
+    let host = host::Env::new(std::mem::take(&mut args.module_extension), code_pages);
     let cmdline = command_line_to_windows(&host, std::mem::take(&mut args.cmdline))?;
     let mut machine = win32::Machine::new(Box::new(host));
 
