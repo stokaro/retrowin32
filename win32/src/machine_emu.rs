@@ -32,7 +32,7 @@ pub struct MachineLimits {
     pub bulk_memory_bytes: Option<usize>,
 }
 
-/// A checked view of one cdecl call made by the guest.
+/// A checked view of one call made by the guest.
 ///
 /// The callback never receives the emulator's raw pointers.  This keeps host
 /// adapters safe even when the guest supplies an invalid packet address.
@@ -133,7 +133,7 @@ impl std::fmt::Display for GuestMemoryError {
 
 impl std::error::Error for GuestMemoryError {}
 
-/// A safe host callback reached through a cdecl function pointer in the guest.
+/// A safe host callback reached through a guest function pointer.
 ///
 /// A guest callback may call the same host function again before its outer call
 /// returns. Implementations therefore use shared state with explicit interior
@@ -413,24 +413,52 @@ impl MachineX<Emulator> {
         &mut self,
         callback: impl GuestCallback + 'static,
     ) -> Result<u32, ProcessInitError> {
+        self.install_callback(callback, None)
+    }
+
+    /// Install a stdcall guest function that dispatches to a safe host callback.
+    ///
+    /// The stub removes `argument_count` 32-bit arguments from the guest stack
+    /// before returning. Use this for Win32 function pointers called by guest
+    /// code; the callback receives the same checked [`GuestCall`] view as a
+    /// cdecl callback.
+    pub fn install_stdcall_callback(
+        &mut self,
+        argument_count: u8,
+        callback: impl GuestCallback + 'static,
+    ) -> Result<u32, ProcessInitError> {
+        self.install_callback(callback, Some(u16::from(argument_count) * 4))
+    }
+
+    fn install_callback(
+        &mut self,
+        callback: impl GuestCallback + 'static,
+        stack_cleanup: Option<u16>,
+    ) -> Result<u32, ProcessInitError> {
         if !self.emu.process_initialized {
             return Err(ProcessInitError::NotInitialized);
         }
 
         let syscall = kernel32::loader::get_symbol(self, "retrowin32.dll", "retrowin32_syscall");
-        let stub = self.memory.alloc(12);
-        let mut bytes = [0u8; 12];
+        let stub = self.memory.alloc(16);
+        let mut bytes = [0u8; 16];
         bytes[..2].copy_from_slice(&[0xFF, 0x15]); // call dword ptr [absolute]
-        bytes[2..6].copy_from_slice(&(stub + 8).to_le_bytes());
-        bytes[6] = 0xC3; // ret, leaving cdecl arguments to the caller
-        bytes[8..12].copy_from_slice(&syscall.to_le_bytes());
+        bytes[2..6].copy_from_slice(&(stub + 12).to_le_bytes());
+        match stack_cleanup {
+            Some(byte_count) => {
+                bytes[6] = 0xC2; // ret imm16, removing stdcall arguments
+                bytes[7..9].copy_from_slice(&byte_count.to_le_bytes());
+            }
+            None => bytes[6] = 0xC3, // ret, leaving cdecl arguments to the caller
+        }
+        bytes[12..16].copy_from_slice(&syscall.to_le_bytes());
         self.memory
             .mem()
             .sub32_mut(stub, bytes.len() as u32)
             .copy_from_slice(&bytes);
         self.memory
             .labels
-            .insert(stub, "host cdecl callback".into());
+            .insert(stub, "host guest callback".into());
         self.emu.callbacks.insert(stub, Rc::new(callback));
         Ok(stub)
     }
@@ -490,6 +518,28 @@ impl MachineX<Emulator> {
         function: u32,
         arguments: Vec<u32>,
     ) -> Result<(), TaskStartError> {
+        self.start_guest_call_with_convention(function, arguments, true)
+    }
+
+    /// Begin one call to a guest stdcall function.
+    ///
+    /// The guest callee removes its arguments from the stack. Drive the
+    /// machine with [`Machine::run`] and read the result with
+    /// [`Machine::take_task_result`], as for [`Machine::start_guest_call`].
+    pub fn start_guest_stdcall(
+        &mut self,
+        function: u32,
+        arguments: Vec<u32>,
+    ) -> Result<(), TaskStartError> {
+        self.start_guest_call_with_convention(function, arguments, false)
+    }
+
+    fn start_guest_call_with_convention(
+        &mut self,
+        function: u32,
+        arguments: Vec<u32>,
+        caller_cleans_stack: bool,
+    ) -> Result<(), TaskStartError> {
         self.start_task()?;
         if self.emu.x86.cpus.is_empty() {
             self.emu.task_running = false;
@@ -499,7 +549,11 @@ impl MachineX<Emulator> {
         let machine = self as *mut Machine;
         self.emu.x86.cpu_mut().call_async(Box::pin(async move {
             let machine = unsafe { &mut *machine };
-            let value = machine.call_x86_cdecl(function, arguments).await;
+            let value = if caller_cleans_stack {
+                machine.call_x86_cdecl(function, arguments).await
+            } else {
+                machine.call_x86(function, arguments).await
+            };
             machine.finish_task(Ok(value));
             0xFFFF_FFF0
         }));
@@ -1526,6 +1580,77 @@ mod tests {
 
         assert_eq!(machine.memory.mem().get_pod::<u32>(packet), 0x159);
         assert_eq!(machine.emu.x86.cpu().regs.get32(Register::EAX), 37);
+        assert_eq!(machine.host_call_count(), 1);
+    }
+
+    #[test]
+    fn guest_stdcall_cleans_its_arguments() {
+        let mut machine = Machine::with_limits(
+            Box::new(NoHost::default()),
+            MachineLimits {
+                memory_bytes: 64 << 20,
+                instructions: Some(100),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        // mov eax,[esp+4]; add eax,[esp+8]; ret 8
+        let function = machine
+            .allocate_guest_bytes(&[
+                0x8B, 0x44, 0x24, 0x04, 0x03, 0x44, 0x24, 0x08, 0xC2, 0x08, 0x00,
+            ])
+            .unwrap();
+        machine.emu.x86.new_cpu();
+        machine.new_thread_impl(false, 1 << 20, 0, &[]);
+        let initial_esp = machine.emu.x86.cpu().regs.get32(Register::ESP);
+
+        machine.start_guest_stdcall(function, vec![2, 40]).unwrap();
+        run_bounded(&mut machine);
+
+        assert_eq!(machine.take_task_result().unwrap().unwrap(), 42);
+        assert_eq!(machine.emu.x86.cpu().regs.get32(Register::ESP), initial_esp);
+    }
+
+    #[test]
+    fn safe_stdcall_callback_cleans_its_arguments() {
+        let mut machine = Machine::with_limits(
+            Box::new(NoHost::default()),
+            MachineLimits {
+                memory_bytes: 64 << 20,
+                instructions: Some(100),
+                host_calls: Some(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        let callback = machine
+            .install_stdcall_callback(2, |mut call: GuestCall<'_>| {
+                let address = call.argument_u32(0).map_err(|error| error.to_string())?;
+                let value = call.read_u32(address).map_err(|error| error.to_string())?;
+                let increment = call.argument_u32(1).map_err(|error| error.to_string())?;
+                call.write(address, &(value + increment).to_le_bytes())
+                    .map_err(|error| error.to_string())?;
+                Ok(37)
+            })
+            .unwrap();
+        let packet = machine.allocate_guest_bytes(&1u32.to_le_bytes()).unwrap();
+        machine.emu.x86.new_cpu();
+        machine.new_thread_impl(false, 1 << 20, 0, &[]);
+        let initial_esp = machine.emu.x86.cpu().regs.get32(Register::ESP);
+
+        machine
+            .start_guest_stdcall(callback, vec![packet, 41])
+            .unwrap();
+        run_bounded(&mut machine);
+
+        assert_eq!(machine.take_task_result().unwrap().unwrap(), 37);
+        assert_eq!(
+            machine.read_guest_bytes(packet, 4).unwrap(),
+            42u32.to_le_bytes()
+        );
+        assert_eq!(machine.emu.x86.cpu().regs.get32(Register::ESP), initial_esp);
         assert_eq!(machine.host_call_count(), 1);
     }
 
