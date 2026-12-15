@@ -1,6 +1,6 @@
 use super::{FileAttribute, STDERR_HFILE, STDIN_HFILE, STDOUT_HFILE, get_state};
 use bitflags::bitflags;
-use memory::Pod;
+use memory::{ExtensionsMut, Pod};
 use win32_system::{System, host};
 use win32_winapi::{
     ERROR, HANDLE, Str16, WindowsPath,
@@ -253,12 +253,12 @@ pub fn ReadFile(
     sys: &dyn System,
     hFile: HFILE,
     mut lpBuffer: ArrayOut<u8>,
-    mut lpNumberOfBytesRead: Option<&mut u32>,
+    lpNumberOfBytesRead: u32,
     lpOverlapped: u32,
 ) -> bool {
     // "ReadFile sets this value to zero before doing any work or error checking."
-    if let Some(bytes) = lpNumberOfBytesRead.as_deref_mut() {
-        *bytes = 0;
+    if lpNumberOfBytesRead != 0 {
+        sys.mem().put_pod(lpNumberOfBytesRead, 0u32);
     }
     let mut state = get_state(sys);
     let Some(file) = (match hFile {
@@ -291,8 +291,8 @@ pub fn ReadFile(
     }
 
     sys.set_last_error(ERROR::SUCCESS);
-    if let Some(bytes) = lpNumberOfBytesRead {
-        *bytes = read as u32;
+    if lpNumberOfBytesRead != 0 {
+        sys.mem().put_pod(lpNumberOfBytesRead, read as u32);
     }
     true
 }
@@ -333,12 +333,12 @@ pub fn WriteFile(
     sys: &dyn System,
     hFile: HFILE,
     lpBuffer: Array<u8>,
-    mut lpNumberOfBytesWritten: Option<&mut u32>,
+    lpNumberOfBytesWritten: u32,
     lpOverlapped: u32,
 ) -> bool {
     // "WriteFile sets this value to zero before doing any work or error checking."
-    if let Some(bytes) = lpNumberOfBytesWritten.as_deref_mut() {
-        *bytes = 0;
+    if lpNumberOfBytesWritten != 0 {
+        sys.mem().put_pod(lpNumberOfBytesWritten, 0u32);
     }
     if lpOverlapped != 0 {
         unimplemented!("ReadFile overlapped");
@@ -351,8 +351,8 @@ pub fn WriteFile(
         }
         Ok(n) => {
             sys.set_last_error(ERROR::SUCCESS);
-            if let Some(written) = lpNumberOfBytesWritten {
-                *written = n as u32;
+            if lpNumberOfBytesWritten != 0 {
+                sys.mem().put_pod(lpNumberOfBytesWritten, n as u32);
             }
             true
         }

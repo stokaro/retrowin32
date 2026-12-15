@@ -2126,7 +2126,7 @@ mod wrappers {
         unsafe {
             let mem = sys.mem().detach();
             let hFile = <HFILE>::from_stack(mem, stack_args + 0u32);
-            let lpFileSizeHigh = <Option<&mut u32>>::from_stack(mem, stack_args + 4u32);
+            let lpFileSizeHigh = <u32>::from_stack(mem, stack_args + 4u32);
             let __trace_record = if trace::enabled("kernel32/file/metadata") {
                 trace::Record::new(
                     kernel32::file::metadata::GetFileSize_pos,
@@ -5090,7 +5090,7 @@ mod wrappers {
             let mem = sys.mem().detach();
             let hFile = <HFILE>::from_stack(mem, stack_args + 0u32);
             let lpBuffer = <ArrayOut<u8>>::from_stack(mem, stack_args + 4u32);
-            let lpNumberOfBytesRead = <Option<&mut u32>>::from_stack(mem, stack_args + 12u32);
+            let lpNumberOfBytesRead = <u32>::from_stack(mem, stack_args + 12u32);
             let lpOverlapped = <u32>::from_stack(mem, stack_args + 16u32);
             let __trace_record = if trace::enabled("kernel32/file/file") {
                 trace::Record::new(
@@ -6570,7 +6570,7 @@ mod wrappers {
             let mem = sys.mem().detach();
             let hFile = <HFILE>::from_stack(mem, stack_args + 0u32);
             let lpBuffer = <Array<u8>>::from_stack(mem, stack_args + 4u32);
-            let lpNumberOfBytesWritten = <Option<&mut u32>>::from_stack(mem, stack_args + 12u32);
+            let lpNumberOfBytesWritten = <u32>::from_stack(mem, stack_args + 12u32);
             let lpOverlapped = <u32>::from_stack(mem, stack_args + 16u32);
             let __trace_record = if trace::enabled("kernel32/file/file") {
                 trace::Record::new(

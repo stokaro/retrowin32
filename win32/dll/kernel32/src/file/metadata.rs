@@ -251,7 +251,7 @@ pub fn GetFileAttributesA(sys: &dyn System, lpFileName: Option<&str>) -> FileAtt
 }
 
 #[win32_derive::dllexport]
-pub fn GetFileSize(sys: &dyn System, hFile: HFILE, lpFileSizeHigh: Option<&mut u32>) -> u32 {
+pub fn GetFileSize(sys: &dyn System, hFile: HFILE, lpFileSizeHigh: u32) -> u32 {
     let state = get_state(sys);
     let file = match state.files.get(hFile) {
         Some(f) => f,
@@ -273,8 +273,10 @@ pub fn GetFileSize(sys: &dyn System, hFile: HFILE, lpFileSizeHigh: Option<&mut u
 
     sys.set_last_error(ERROR::SUCCESS);
 
-    if let Some(high) = lpFileSizeHigh {
-        *high = (stat.size >> 32) as u32;
+    if lpFileSizeHigh != 0 {
+        // Win32 accepts a DWORD pointer at any byte address. A Rust reference
+        // would require alignment and abort the host on a packed guest field.
+        sys.mem().put_pod(lpFileSizeHigh, (stat.size >> 32) as u32);
     } else if stat.size >> 32 != 0 {
         log::debug!("GetFileSize({hFile:?}) overflow");
         return u32::MAX;
