@@ -183,6 +183,14 @@ pub fn InitializeSListHead(sys: &dyn System, ListHead: Option<&mut SLIST_HEADER>
 }
 
 #[win32_derive::dllexport]
+pub fn InterlockedFlushSList(sys: &dyn System, ListHead: Option<&mut SLIST_HEADER>) -> u32 {
+    let list_head = ListHead.unwrap();
+    let first = list_head.Next;
+    list_head.Next = 0;
+    first
+}
+
+#[win32_derive::dllexport]
 pub fn SetPriorityClass(sys: &dyn System, hProcess: HANDLE<()>, dwPriorityClass: u32) -> bool {
     true // success
 }

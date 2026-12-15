@@ -285,6 +285,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ctype1_classifies_ascii_runtime_characters() {
+        assert_eq!(
+            ctype1('A' as u16),
+            C1_DEFINED | C1_UPPER | C1_ALPHA | C1_XDIGIT
+        );
+        assert_eq!(ctype1('z' as u16), C1_DEFINED | C1_LOWER | C1_ALPHA);
+        assert_eq!(ctype1('9' as u16), C1_DEFINED | C1_DIGIT | C1_XDIGIT);
+        assert_eq!(ctype1(' ' as u16), C1_DEFINED | C1_SPACE | C1_BLANK);
+        assert_eq!(
+            ctype1('\t' as u16),
+            C1_DEFINED | C1_SPACE | C1_CNTRL | C1_BLANK
+        );
+        assert_eq!(ctype1('!' as u16), C1_DEFINED | C1_PUNCT);
+        assert_eq!(ctype1(0), C1_DEFINED | C1_CNTRL);
+    }
+
+    #[test]
     fn windows_1252_round_trips_every_byte() {
         for byte in u8::MIN..=u8::MAX {
             let code_unit = decode_windows_1252(byte);
@@ -321,6 +338,98 @@ pub type LCID = u32;
 
 /// en-US locale identifier.
 pub const LCID_EN_US: u32 = 0x409;
+
+const CT_CTYPE1: u32 = 1;
+const C1_UPPER: u16 = 0x0001;
+const C1_LOWER: u16 = 0x0002;
+const C1_DIGIT: u16 = 0x0004;
+const C1_SPACE: u16 = 0x0008;
+const C1_PUNCT: u16 = 0x0010;
+const C1_CNTRL: u16 = 0x0020;
+const C1_BLANK: u16 = 0x0040;
+const C1_XDIGIT: u16 = 0x0080;
+const C1_ALPHA: u16 = 0x0100;
+const C1_DEFINED: u16 = 0x0200;
+
+fn ctype1(code_unit: u16) -> u16 {
+    let Some(character) = char::from_u32(u32::from(code_unit)) else {
+        return 0;
+    };
+    let mut flags = C1_DEFINED;
+    if character.is_uppercase() {
+        flags |= C1_UPPER;
+    }
+    if character.is_lowercase() {
+        flags |= C1_LOWER;
+    }
+    if character.is_ascii_digit() {
+        flags |= C1_DIGIT;
+    }
+    if character.is_whitespace() {
+        flags |= C1_SPACE;
+    }
+    if character.is_control() {
+        flags |= C1_CNTRL;
+    }
+    if matches!(character, ' ' | '\t') {
+        flags |= C1_BLANK;
+    }
+    if character.is_ascii_hexdigit() {
+        flags |= C1_XDIGIT;
+    }
+    if character.is_alphabetic() {
+        flags |= C1_ALPHA;
+    }
+    if !character.is_alphanumeric() && !character.is_whitespace() && !character.is_control() {
+        flags |= C1_PUNCT;
+    }
+    flags
+}
+
+fn checked_character_count(
+    mem: memory::Mem<'_>,
+    source: u32,
+    count: i32,
+    unit_size: u32,
+) -> Option<u32> {
+    if source == 0 || count == 0 {
+        return None;
+    }
+    if count > 0 {
+        let count = u32::try_from(count).ok()?;
+        let bytes = count.checked_mul(unit_size)?;
+        source.checked_add(bytes).filter(|&end| end <= mem.len())?;
+        return Some(count);
+    }
+
+    let mut current = source;
+    let mut result = 0u32;
+    loop {
+        let end = current.checked_add(unit_size)?;
+        if end > mem.len() {
+            return None;
+        }
+        result = result.checked_add(1)?;
+        let is_nul = match unit_size {
+            1 => mem.get_pod::<u8>(current) == 0,
+            2 => mem.get_pod::<u16>(current) == 0,
+            _ => return None,
+        };
+        if is_nul {
+            return Some(result);
+        }
+        current = end;
+    }
+}
+
+fn checked_output(mem: memory::Mem<'_>, output: u32, count: u32) -> Option<()> {
+    if output == 0 {
+        return None;
+    }
+    let bytes = count.checked_mul(2)?;
+    output.checked_add(bytes).filter(|&end| end <= mem.len())?;
+    Some(())
+}
 
 #[win32_derive::dllexport]
 pub fn GetThreadLocale(sys: &dyn System) -> LCID {
@@ -376,13 +485,27 @@ pub fn LCMapStringW(
 #[win32_derive::dllexport]
 pub fn GetStringTypeA(
     sys: &dyn System,
-    Locale: LCID,
+    _Locale: LCID,
     dwInfoType: u32,
     lpSrcStr: u32,
     cchSrc: i32,
-    lpCharType: Option<&mut u32>,
+    lpCharType: u32,
 ) -> bool {
-    todo!();
+    if dwInfoType != CT_CTYPE1 || lpSrcStr == lpCharType {
+        return false;
+    }
+    let mem = sys.mem();
+    let Some(count) = checked_character_count(mem, lpSrcStr, cchSrc, 1) else {
+        return false;
+    };
+    if checked_output(mem, lpCharType, count).is_none() {
+        return false;
+    }
+    for index in 0..count {
+        let byte = mem.get_pod::<u8>(lpSrcStr + index);
+        mem.put_pod::<u16>(lpCharType + index * 2, ctype1(decode_windows_1252(byte)));
+    }
+    true
 }
 
 #[win32_derive::dllexport]
@@ -391,9 +514,23 @@ pub fn GetStringTypeW(
     dwInfoType: u32,
     lpSrcStr: u32,
     cchSrc: i32,
-    lpCharType: Option<&mut u32>,
+    lpCharType: u32,
 ) -> bool {
-    todo!();
+    if dwInfoType != CT_CTYPE1 || lpSrcStr == lpCharType {
+        return false;
+    }
+    let mem = sys.mem();
+    let Some(count) = checked_character_count(mem, lpSrcStr, cchSrc, 2) else {
+        return false;
+    };
+    if checked_output(mem, lpCharType, count).is_none() {
+        return false;
+    }
+    for index in 0..count {
+        let code_unit = mem.get_pod::<u16>(lpSrcStr + index * 2);
+        mem.put_pod::<u16>(lpCharType + index * 2, ctype1(code_unit));
+    }
+    true
 }
 
 #[win32_derive::dllexport]

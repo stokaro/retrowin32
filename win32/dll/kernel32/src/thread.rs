@@ -186,6 +186,39 @@ pub fn TlsGetValue(sys: &mut dyn System, dwTlsIndex: u32) -> u32 {
     teb.TlsSlots[dwTlsIndex as usize]
 }
 
+/// Allocate a fiber-local slot. retrowin32 does not expose host fibers, so the
+/// slot value belongs to the current emulated thread just like a TLS value.
+/// Keep the cleanup callback separately so freeing the slot preserves the
+/// Windows FLS lifecycle observed by the Microsoft C runtime.
+#[win32_derive::dllexport]
+pub fn FlsAlloc(sys: &mut dyn System, lpCallback: u32) -> u32 {
+    let slot = TlsAlloc(sys);
+    get_state(sys).fls_callbacks.insert(slot, lpCallback);
+    slot
+}
+
+#[win32_derive::dllexport]
+pub async fn FlsFree(sys: &mut dyn System, dwFlsIndex: u32) -> bool {
+    let callback = get_state(sys).fls_callbacks.remove(&dwFlsIndex);
+    let value = TlsGetValue(sys, dwFlsIndex);
+    if let Some(callback) = callback.filter(|callback| *callback != 0)
+        && value != 0
+    {
+        sys.call_x86(callback, vec![value]).await;
+    }
+    TlsFree(sys, dwFlsIndex)
+}
+
+#[win32_derive::dllexport]
+pub fn FlsSetValue(sys: &mut dyn System, dwFlsIndex: u32, lpFlsData: u32) -> bool {
+    TlsSetValue(sys, dwFlsIndex, lpFlsData)
+}
+
+#[win32_derive::dllexport]
+pub fn FlsGetValue(sys: &mut dyn System, dwFlsIndex: u32) -> u32 {
+    TlsGetValue(sys, dwFlsIndex)
+}
+
 #[win32_derive::dllexport]
 pub async fn CreateThread(
     sys: &mut dyn System,
