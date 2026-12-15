@@ -368,26 +368,34 @@ pub fn SetFileTime(
         }
     };
 
-    let mut stat = match file.stat() {
-        Ok(stat) => stat,
+    let changes = win32_system::host::FileTimeChanges {
+        created: lpCreationTime
+            .filter(|time| time.to_u64() != 0)
+            .map(|time| time.to_unix_nanos()),
+        accessed: lpLastAccessTime
+            .filter(|time| time.to_u64() != 0)
+            .map(|time| time.to_unix_nanos()),
+        modified: lpLastWriteTime
+            .filter(|time| time.to_u64() != 0)
+            .map(|time| time.to_unix_nanos()),
+    };
+    if changes == win32_system::host::FileTimeChanges::default() {
+        sys.set_last_error(ERROR::SUCCESS);
+        return true;
+    }
+    if lpLastAccessTime.is_some_and(|time| time.to_u64() == u64::MAX) {
+        sys.set_last_error(ERROR::NOT_SUPPORTED);
+        return false;
+    }
+    match file.set_times(changes) {
+        Ok(()) => {
+            sys.set_last_error(ERROR::SUCCESS);
+            true
+        }
         Err(error) => {
             log::debug!("SetFileTime({hFile:?}) failed: {error:?}");
             sys.set_last_error(error);
-            return false;
+            false
         }
-    };
-
-    if let Some(time) = lpCreationTime {
-        stat.ctime = time.to_unix_nanos();
     }
-    if let Some(time) = lpLastAccessTime {
-        stat.atime = time.to_unix_nanos();
-    }
-    if let Some(time) = lpLastWriteTime {
-        stat.mtime = time.to_unix_nanos();
-    }
-
-    let _ = stat;
-    log::debug!("SetFileTime stub");
-    true
 }

@@ -89,7 +89,23 @@ impl FILETIME {
         if hnsecs > i64::MAX as u64 {
             return i64::MAX;
         }
-        (hnsecs as i64).saturating_sub(HNSEC_UNIX_OFFSET) * 100
+        (hnsecs as i64)
+            .saturating_sub(HNSEC_UNIX_OFFSET)
+            .saturating_mul(100)
+    }
+}
+
+#[cfg(test)]
+mod file_time_bounds_tests {
+    use super::FILETIME;
+
+    #[test]
+    fn extreme_file_times_do_not_overflow_unix_nanos() {
+        assert_eq!(FILETIME::from_u64(u64::MAX).to_unix_nanos(), i64::MAX);
+        assert_eq!(
+            FILETIME::from_u64(i64::MAX as u64).to_unix_nanos(),
+            i64::MAX
+        );
     }
 }
 

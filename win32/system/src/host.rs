@@ -60,6 +60,11 @@ impl FileOptions {
 pub trait File: std::io::Read + std::io::Write + std::io::Seek {
     fn stat(&self) -> Result<Stat, ERROR>;
     fn set_len(&self, len: u64) -> Result<(), ERROR>;
+    /// Change only the times the guest supplied. Hosts that cannot change
+    /// file times must report that limit instead of simulating success.
+    fn set_times(&self, _times: FileTimeChanges) -> Result<(), ERROR> {
+        Err(ERROR::NOT_SUPPORTED)
+    }
 }
 
 pub trait ReadDir {
@@ -87,6 +92,14 @@ pub struct Stat {
     pub atime: i64,
     pub ctime: i64,
     pub mtime: i64,
+}
+
+/// Optional Unix nanosecond timestamps requested through Win32 SetFileTime.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FileTimeChanges {
+    pub created: Option<i64>,
+    pub accessed: Option<i64>,
+    pub modified: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy)]
