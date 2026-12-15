@@ -1402,7 +1402,7 @@ mod tests {
     }
 
     #[test]
-    fn get_file_size_accepts_an_unaligned_high_size_pointer() {
+    fn file_io_accepts_unaligned_out_pointers() {
         let mut machine =
             Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();
         machine.prepare_process("probe.exe".into()).unwrap();
@@ -1416,8 +1416,20 @@ mod tests {
             .iter()
             .find(|shim| shim.name == "GetFileSize")
             .unwrap();
+        let read = kernel32::DLL
+            .shims
+            .iter()
+            .find(|shim| shim.name == "ReadFile")
+            .unwrap();
+        let write = kernel32::DLL
+            .shims
+            .iter()
+            .find(|shim| shim.name == "WriteFile")
+            .unwrap();
         machine.emu.shims.register(0x2_0000, Ok(create));
         machine.emu.shims.register(0x2_1000, Ok(size));
+        machine.emu.shims.register(0x2_4000, Ok(read));
+        machine.emu.shims.register(0x2_5000, Ok(write));
 
         {
             let mem = machine.memory.mem();
@@ -1447,6 +1459,37 @@ mod tests {
         assert_eq!(
             machine.memory.mem().slice(unaligned - 1..unaligned + 5),
             &[0xA5, 0, 0, 0, 0, 0xA5]
+        );
+
+        {
+            let mem = machine.memory.mem();
+            mem.sub32_mut(unaligned - 1, 6).fill(0xA5);
+            for (index, value) in [handle, 0x2_6000, 16, unaligned, 0].into_iter().enumerate() {
+                mem.put_pod::<u32>(0x1_0008 + index as u32 * 4, value);
+            }
+        }
+        prime_syscall(&mut machine, 0x2_4000);
+        assert!(machine.run());
+        assert_eq!(machine.emu.x86.cpu().regs.get32(Register::EAX), 1);
+        assert_eq!(
+            machine.memory.mem().slice(unaligned - 1..unaligned + 5),
+            &[0xA5, 16, 0, 0, 0, 0xA5]
+        );
+
+        {
+            let mem = machine.memory.mem();
+            mem.sub32_mut(unaligned - 1, 6).fill(0xA5);
+            mem.sub32_mut(0x2_6000, 4).copy_from_slice(b"test");
+            for (index, value) in [handle, 0x2_6000, 4, unaligned, 0].into_iter().enumerate() {
+                mem.put_pod::<u32>(0x1_0008 + index as u32 * 4, value);
+            }
+        }
+        prime_syscall(&mut machine, 0x2_5000);
+        assert!(machine.run());
+        assert_eq!(machine.emu.x86.cpu().regs.get32(Register::EAX), 1);
+        assert_eq!(
+            machine.memory.mem().slice(unaligned - 1..unaligned + 5),
+            &[0xA5, 4, 0, 0, 0, 0xA5]
         );
     }
 
