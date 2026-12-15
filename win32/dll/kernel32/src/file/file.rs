@@ -401,22 +401,40 @@ pub fn FlushFileBuffers(sys: &dyn System, hFile: HFILE) -> bool {
 pub fn LockFile(
     sys: &dyn System,
     hFile: HFILE,
-    dwFileOffsetLow: u32,
-    dwFileOffsetHigh: u32,
-    nNumberOfBytesToLockLow: u32,
-    nNumberOfBytesToLockHigh: u32,
+    _dwFileOffsetLow: u32,
+    _dwFileOffsetHigh: u32,
+    _nNumberOfBytesToLockLow: u32,
+    _nNumberOfBytesToLockHigh: u32,
 ) -> bool {
-    todo!()
+    let mut state = get_state(sys);
+    if state.files.get_mut(hFile).is_none() {
+        sys.set_last_error(ERROR::INVALID_HANDLE);
+        return false;
+    }
+
+    // The host file abstraction has no overlapping-process lock primitive.
+    // Validate the handle and model a successful lock inside this isolated
+    // guest process, where all accesses already pass through the same file
+    // object.
+    sys.set_last_error(ERROR::SUCCESS);
+    true
 }
 
 #[win32_derive::dllexport]
 pub fn UnlockFile(
     sys: &dyn System,
     hFile: HFILE,
-    dwFileOffsetLow: u32,
-    dwFileOffsetHigh: u32,
-    nNumberOfBytesToUnlockLow: u32,
-    nNumberOfBytesToUnlockHigh: u32,
+    _dwFileOffsetLow: u32,
+    _dwFileOffsetHigh: u32,
+    _nNumberOfBytesToUnlockLow: u32,
+    _nNumberOfBytesToUnlockHigh: u32,
 ) -> bool {
-    todo!()
+    let mut state = get_state(sys);
+    if state.files.get_mut(hFile).is_none() {
+        sys.set_last_error(ERROR::INVALID_HANDLE);
+        return false;
+    }
+
+    sys.set_last_error(ERROR::SUCCESS);
+    true
 }
