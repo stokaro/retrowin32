@@ -1,7 +1,7 @@
 use bitflags::bitflags;
 use memory::{ExtensionsMut, Mem};
 use std::cmp::max;
-use win32_system::System;
+use win32_system::{System, memory::Mapping};
 use win32_winapi::{ERROR, calling_convention};
 
 bitflags! {
@@ -244,13 +244,113 @@ pub struct MEMORY_BASIC_INFORMATION {
     pub BaseAddress: u32,
     pub AllocationBase: u32,
     pub AllocationProtect: u32,
-    pub PartitionId: u16,
     pub RegionSize: u32,
     pub State: u32,
     pub Protect: u32,
     pub Type: u32,
 }
 unsafe impl memory::Pod for MEMORY_BASIC_INFORMATION {}
+
+const PAGE_SIZE: u32 = 0x1000;
+const MEM_COMMIT: u32 = 0x1000;
+const MEM_RESERVE: u32 = 0x2000;
+const MEM_FREE: u32 = 0x10000;
+const MEM_PRIVATE: u32 = 0x20000;
+const MEM_IMAGE: u32 = 0x1000000;
+
+fn mapping_protection(mapping: &Mapping) -> u32 {
+    let flags = &mapping.flags;
+    let read = flags.contains(pe::IMAGE_SCN::MEM_READ);
+    let write = flags.contains(pe::IMAGE_SCN::MEM_WRITE);
+    let execute = flags.contains(pe::IMAGE_SCN::MEM_EXECUTE);
+    match (read, write, execute) {
+        (false, false, false) if mapping.module.is_some() => PAGE::NOACCESS.bits(),
+        (false, false, false) | (true, true, false) | (false, true, false) => {
+            PAGE::READWRITE.bits()
+        }
+        (true, false, false) => PAGE::READONLY.bits(),
+        (false, false, true) => PAGE::EXECUTE.bits(),
+        (true, false, true) => PAGE::EXECUTE_READ.bits(),
+        (_, true, true) => PAGE::EXECUTE_READWRITE.bits(),
+    }
+}
+
+fn query_region(
+    mappings: &[Mapping],
+    backing_len: u32,
+    address: u32,
+) -> Option<MEMORY_BASIC_INFORMATION> {
+    let page = address & !(PAGE_SIZE - 1);
+    if page >= backing_len {
+        return None;
+    }
+    if page < win32_system::memory::LOWEST_ADDRESS {
+        return Some(MEMORY_BASIC_INFORMATION {
+            BaseAddress: page,
+            AllocationBase: 0,
+            AllocationProtect: PAGE::NOACCESS.bits(),
+            RegionSize: win32_system::memory::LOWEST_ADDRESS - page,
+            State: MEM_RESERVE,
+            Protect: 0,
+            Type: 0,
+        });
+    }
+    if let Some((index, mapping)) = mappings
+        .iter()
+        .enumerate()
+        .find(|(_, mapping)| mapping.contains(page))
+    {
+        let mut end = mapping.addr.checked_add(mapping.size)?;
+        let allocation_base = mapping.module.as_ref().map_or(mapping.addr, |module| {
+            mappings
+                .iter()
+                .filter(|candidate| candidate.module.as_ref() == Some(module))
+                .map(|candidate| candidate.addr)
+                .min()
+                .unwrap_or(mapping.addr)
+        });
+        let protect = mapping_protection(mapping);
+        if let Some(module) = mapping.module.as_ref() {
+            for next in mappings.iter().skip(index + 1) {
+                if next.addr != end
+                    || next.module.as_ref() != Some(module)
+                    || mapping_protection(next) != protect
+                {
+                    break;
+                }
+                end = next.addr.checked_add(next.size)?;
+            }
+        }
+        return Some(MEMORY_BASIC_INFORMATION {
+            BaseAddress: page,
+            AllocationBase: allocation_base,
+            AllocationProtect: protect,
+            RegionSize: end.checked_sub(page)?,
+            State: MEM_COMMIT,
+            Protect: protect,
+            Type: if mapping.module.is_some() {
+                MEM_IMAGE
+            } else {
+                MEM_PRIVATE
+            },
+        });
+    }
+    let next = mappings
+        .iter()
+        .filter(|mapping| mapping.addr > page)
+        .map(|mapping| mapping.addr)
+        .min()
+        .unwrap_or(backing_len);
+    Some(MEMORY_BASIC_INFORMATION {
+        BaseAddress: page,
+        AllocationBase: 0,
+        AllocationProtect: 0,
+        RegionSize: next.saturating_sub(page),
+        State: MEM_FREE,
+        Protect: 0,
+        Type: 0,
+    })
+}
 
 #[win32_derive::dllexport]
 pub fn VirtualQuery(
@@ -259,7 +359,113 @@ pub fn VirtualQuery(
     lpBuffer: Option<&mut MEMORY_BASIC_INFORMATION>,
     dwLength: u32,
 ) -> u32 {
-    0 // fail
+    let size = std::mem::size_of::<MEMORY_BASIC_INFORMATION>() as u32;
+    let Some(buffer) = lpBuffer else {
+        sys.set_last_error(ERROR::INVALID_PARAMETER);
+        return 0;
+    };
+    if dwLength < size {
+        sys.set_last_error(ERROR::INVALID_PARAMETER);
+        return 0;
+    }
+    let memory = sys.memory();
+    let Some(region) = query_region(memory.mappings.vec(), memory.len(), lpAddress) else {
+        sys.set_last_error(ERROR::INVALID_PARAMETER);
+        return 0;
+    };
+    *buffer = region;
+    size
+}
+
+#[cfg(test)]
+mod virtual_query_tests {
+    use super::*;
+
+    fn mapping(addr: u32, size: u32, module: Option<&str>, flags: pe::IMAGE_SCN) -> Mapping {
+        Mapping {
+            addr,
+            size,
+            module: module.map(str::to_owned),
+            desc: String::new(),
+            flags,
+        }
+    }
+
+    #[test]
+    fn basic_information_has_the_32_bit_win32_layout() {
+        assert_eq!(std::mem::size_of::<MEMORY_BASIC_INFORMATION>(), 28);
+    }
+
+    #[test]
+    fn reports_image_sections_with_their_allocation_base_and_protection() {
+        let mappings = [
+            mapping(0, 0x10000, None, pe::IMAGE_SCN::empty()),
+            mapping(0x400000, 0x1000, Some("app.exe"), pe::IMAGE_SCN::MEM_READ),
+            mapping(
+                0x401000,
+                0x2000,
+                Some("app.exe"),
+                pe::IMAGE_SCN::MEM_READ | pe::IMAGE_SCN::MEM_EXECUTE,
+            ),
+        ];
+        let header = query_region(&mappings, 0x800000, 0x400123).unwrap();
+        assert_eq!(header.BaseAddress, 0x400000);
+        assert_eq!(header.AllocationBase, 0x400000);
+        assert_eq!(header.RegionSize, 0x1000);
+        assert_eq!(header.State, MEM_COMMIT);
+        assert_eq!(header.Protect, PAGE::READONLY.bits());
+        assert_eq!(header.Type, MEM_IMAGE);
+
+        let code = query_region(&mappings, 0x800000, 0x401777).unwrap();
+        assert_eq!(code.BaseAddress, 0x401000);
+        assert_eq!(code.AllocationBase, 0x400000);
+        assert_eq!(code.RegionSize, 0x2000);
+        assert_eq!(code.Protect, PAGE::EXECUTE_READ.bits());
+    }
+
+    #[test]
+    fn adjacent_image_mappings_with_the_same_protection_form_one_region() {
+        let mappings = [
+            mapping(0x400000, 0x1000, Some("app.exe"), pe::IMAGE_SCN::MEM_READ),
+            mapping(0x401000, 0x1000, Some("app.exe"), pe::IMAGE_SCN::MEM_READ),
+            mapping(
+                0x402000,
+                0x1000,
+                Some("app.exe"),
+                pe::IMAGE_SCN::MEM_EXECUTE,
+            ),
+        ];
+        let region = query_region(&mappings, 0x800000, 0x400456).unwrap();
+        assert_eq!(region.BaseAddress, 0x400000);
+        assert_eq!(region.RegionSize, 0x2000);
+        let tail = query_region(&mappings, 0x800000, 0x401000).unwrap();
+        assert_eq!(tail.BaseAddress, 0x401000);
+        assert_eq!(tail.RegionSize, 0x1000);
+    }
+
+    #[test]
+    fn reports_free_reserved_and_private_regions() {
+        let mappings = [
+            mapping(0, 0x10000, None, pe::IMAGE_SCN::empty()),
+            mapping(0x20000, 0x1000, None, pe::IMAGE_SCN::empty()),
+        ];
+        let reserved = query_region(&mappings, 0x40000, 0x40).unwrap();
+        assert_eq!(reserved.State, MEM_RESERVE);
+        assert_eq!(reserved.RegionSize, 0x10000);
+
+        let free = query_region(&mappings, 0x40000, 0x10123).unwrap();
+        assert_eq!(free.BaseAddress, 0x10000);
+        assert_eq!(free.RegionSize, 0x10000);
+        assert_eq!(free.State, MEM_FREE);
+        assert_eq!(free.Protect, 0);
+
+        let private = query_region(&mappings, 0x40000, 0x20042).unwrap();
+        assert_eq!(private.AllocationBase, 0x20000);
+        assert_eq!(private.State, MEM_COMMIT);
+        assert_eq!(private.Protect, PAGE::READWRITE.bits());
+        assert_eq!(private.Type, MEM_PRIVATE);
+        assert!(query_region(&mappings, 0x40000, 0x40000).is_none());
+    }
 }
 
 #[win32_derive::dllexport]

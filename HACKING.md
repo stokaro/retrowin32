@@ -21,6 +21,11 @@
   embedders must implement the operation on their own file handles. The CLI
   supports access and modified times through the native file, but cannot set
   creation time through Rust's portable file API.
+- `VirtualQuery` reports the emulator's 32-bit image and private mappings
+  through the 28-byte Win32 structure. It derives protection from PE section
+  flags; private allocations currently report read/write because the mapping
+  model does not retain per-page protection changes. The first 64 KiB is
+  reserved, and gaps within the emulator's backing memory report `MEM_FREE`.
 - When builtin Win32 exports change, regenerate the Rust shims and DLL image
   from the merged implementation. Commit both generated files together and run
   the kernel32 export and portable x86 tests.
