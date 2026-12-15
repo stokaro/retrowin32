@@ -1,4 +1,4 @@
-use super::{HEVENT, Thread, command_line, init::init_peb, loader::Module};
+use super::{HEVENT, Thread, command_line, init::init_peb, loader::Module, thread::FlsSlot};
 use crate::loader;
 use std::{collections::HashMap, rc::Rc, sync::Arc};
 use win32_system::{Event, System, generic_get_state, memory::Memory};
@@ -49,10 +49,8 @@ pub struct State {
 
     pub modules: HashMap<HMODULE, Module>,
 
-    /// Cleanup callbacks registered for fiber-local slots. The emulator uses
-    /// the current thread's TEB for both TLS and FLS values, while retaining
-    /// the distinct FLS callback contract.
-    pub fls_callbacks: HashMap<u32, u32>,
+    pub(crate) fls_slots: HashMap<usize, FlsSlot>,
+    pub(crate) fls_generation: u32,
 
     // There is a collection of handle types that are all from the same key space,
     // because they can be passed to the various Wait functions.

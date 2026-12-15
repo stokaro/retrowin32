@@ -4349,6 +4349,43 @@ mod wrappers {
             })
         }
     }
+    pub unsafe fn LoadLibraryExA(
+        sys: &mut dyn System,
+        stack_args: u32,
+    ) -> ::std::pin::Pin<Box<dyn ::std::future::Future<Output = ABIReturn> + '_>> {
+        use kernel32::dll::*;
+        unsafe {
+            let mem = sys.mem().detach();
+            let lpLibFileName = <Option<&str>>::from_stack(mem, stack_args + 0u32);
+            let _hFile = <HFILE>::from_stack(mem, stack_args + 4u32);
+            let _dwFlags = <u32>::from_stack(mem, stack_args + 8u32);
+            let __trace_record = if trace::enabled("kernel32/dll") {
+                trace::Record::new(
+                    kernel32::dll::LoadLibraryExA_pos,
+                    "kernel32/dll",
+                    "LoadLibraryExA",
+                    &[
+                        ("lpLibFileName", &lpLibFileName),
+                        ("hFile", &_hFile),
+                        ("dwFlags", &_dwFlags),
+                    ],
+                )
+                .enter()
+            } else {
+                None
+            };
+            let sys = sys as *mut dyn System;
+            Box::pin(async move {
+                let sys = &mut *sys;
+                let result =
+                    kernel32::dll::LoadLibraryExA(sys, lpLibFileName, _hFile, _dwFlags).await;
+                if let Some(mut __trace_record) = __trace_record {
+                    __trace_record.exit(&result);
+                }
+                result.into()
+            })
+        }
+    }
     pub unsafe fn LoadLibraryExW(
         sys: &mut dyn System,
         stack_args: u32,
@@ -4519,10 +4556,10 @@ mod wrappers {
         unsafe {
             let mem = sys.mem().detach();
             let hFile = <HFILE>::from_stack(mem, stack_args + 0u32);
-            let dwFileOffsetLow = <u32>::from_stack(mem, stack_args + 4u32);
-            let dwFileOffsetHigh = <u32>::from_stack(mem, stack_args + 8u32);
-            let nNumberOfBytesToLockLow = <u32>::from_stack(mem, stack_args + 12u32);
-            let nNumberOfBytesToLockHigh = <u32>::from_stack(mem, stack_args + 16u32);
+            let _dwFileOffsetLow = <u32>::from_stack(mem, stack_args + 4u32);
+            let _dwFileOffsetHigh = <u32>::from_stack(mem, stack_args + 8u32);
+            let _nNumberOfBytesToLockLow = <u32>::from_stack(mem, stack_args + 12u32);
+            let _nNumberOfBytesToLockHigh = <u32>::from_stack(mem, stack_args + 16u32);
             let __trace_record = if trace::enabled("kernel32/file/file") {
                 trace::Record::new(
                     kernel32::file::file::LockFile_pos,
@@ -4530,10 +4567,10 @@ mod wrappers {
                     "LockFile",
                     &[
                         ("hFile", &hFile),
-                        ("dwFileOffsetLow", &dwFileOffsetLow),
-                        ("dwFileOffsetHigh", &dwFileOffsetHigh),
-                        ("nNumberOfBytesToLockLow", &nNumberOfBytesToLockLow),
-                        ("nNumberOfBytesToLockHigh", &nNumberOfBytesToLockHigh),
+                        ("dwFileOffsetLow", &_dwFileOffsetLow),
+                        ("dwFileOffsetHigh", &_dwFileOffsetHigh),
+                        ("nNumberOfBytesToLockLow", &_nNumberOfBytesToLockLow),
+                        ("nNumberOfBytesToLockHigh", &_nNumberOfBytesToLockHigh),
                     ],
                 )
                 .enter()
@@ -4543,10 +4580,10 @@ mod wrappers {
             let result = kernel32::file::file::LockFile(
                 sys,
                 hFile,
-                dwFileOffsetLow,
-                dwFileOffsetHigh,
-                nNumberOfBytesToLockLow,
-                nNumberOfBytesToLockHigh,
+                _dwFileOffsetLow,
+                _dwFileOffsetHigh,
+                _nNumberOfBytesToLockLow,
+                _nNumberOfBytesToLockHigh,
             );
             if let Some(mut __trace_record) = __trace_record {
                 __trace_record.exit(&result);
@@ -5527,7 +5564,7 @@ mod wrappers {
             let mem = sys.mem().detach();
             let hFile = <HFILE>::from_stack(mem, stack_args + 0u32);
             let lDistanceToMove = <i32>::from_stack(mem, stack_args + 4u32);
-            let lpDistanceToMoveHigh = <Option<&mut i32>>::from_stack(mem, stack_args + 8u32);
+            let lpDistanceToMoveHigh = <u32>::from_stack(mem, stack_args + 8u32);
             let dwMoveMethod = <Result<FILE, u32>>::from_stack(mem, stack_args + 12u32);
             let __trace_record = if trace::enabled("kernel32/file/metadata") {
                 trace::Record::new(
@@ -6116,10 +6153,10 @@ mod wrappers {
         unsafe {
             let mem = sys.mem().detach();
             let hFile = <HFILE>::from_stack(mem, stack_args + 0u32);
-            let dwFileOffsetLow = <u32>::from_stack(mem, stack_args + 4u32);
-            let dwFileOffsetHigh = <u32>::from_stack(mem, stack_args + 8u32);
-            let nNumberOfBytesToUnlockLow = <u32>::from_stack(mem, stack_args + 12u32);
-            let nNumberOfBytesToUnlockHigh = <u32>::from_stack(mem, stack_args + 16u32);
+            let _dwFileOffsetLow = <u32>::from_stack(mem, stack_args + 4u32);
+            let _dwFileOffsetHigh = <u32>::from_stack(mem, stack_args + 8u32);
+            let _nNumberOfBytesToUnlockLow = <u32>::from_stack(mem, stack_args + 12u32);
+            let _nNumberOfBytesToUnlockHigh = <u32>::from_stack(mem, stack_args + 16u32);
             let __trace_record = if trace::enabled("kernel32/file/file") {
                 trace::Record::new(
                     kernel32::file::file::UnlockFile_pos,
@@ -6127,10 +6164,10 @@ mod wrappers {
                     "UnlockFile",
                     &[
                         ("hFile", &hFile),
-                        ("dwFileOffsetLow", &dwFileOffsetLow),
-                        ("dwFileOffsetHigh", &dwFileOffsetHigh),
-                        ("nNumberOfBytesToUnlockLow", &nNumberOfBytesToUnlockLow),
-                        ("nNumberOfBytesToUnlockHigh", &nNumberOfBytesToUnlockHigh),
+                        ("dwFileOffsetLow", &_dwFileOffsetLow),
+                        ("dwFileOffsetHigh", &_dwFileOffsetHigh),
+                        ("nNumberOfBytesToUnlockLow", &_nNumberOfBytesToUnlockLow),
+                        ("nNumberOfBytesToUnlockHigh", &_nNumberOfBytesToUnlockHigh),
                     ],
                 )
                 .enter()
@@ -6140,10 +6177,10 @@ mod wrappers {
             let result = kernel32::file::file::UnlockFile(
                 sys,
                 hFile,
-                dwFileOffsetLow,
-                dwFileOffsetHigh,
-                nNumberOfBytesToUnlockLow,
-                nNumberOfBytesToUnlockHigh,
+                _dwFileOffsetLow,
+                _dwFileOffsetHigh,
+                _nNumberOfBytesToUnlockLow,
+                _nNumberOfBytesToUnlockHigh,
             );
             if let Some(mut __trace_record) = __trace_record {
                 __trace_record.exit(&result);
@@ -7007,7 +7044,7 @@ mod wrappers {
         }
     }
 }
-const SHIMS: [Shim; 254usize] = [
+const SHIMS: [Shim; 255usize] = [
     Shim {
         name: "AcquireSRWLockExclusive",
         func: Handler::Sync(wrappers::AcquireSRWLockExclusive),
@@ -7643,6 +7680,10 @@ const SHIMS: [Shim; 254usize] = [
     Shim {
         name: "LoadLibraryA",
         func: Handler::Async(wrappers::LoadLibraryA),
+    },
+    Shim {
+        name: "LoadLibraryExA",
+        func: Handler::Async(wrappers::LoadLibraryExA),
     },
     Shim {
         name: "LoadLibraryExW",

@@ -1014,6 +1014,46 @@ mod tests {
 
     struct NoHost;
 
+    struct TestFile(std::io::Cursor<Vec<u8>>);
+
+    impl std::io::Read for TestFile {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read(buf)
+        }
+    }
+
+    impl std::io::Write for TestFile {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.write(buf)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.0.flush()
+        }
+    }
+
+    impl std::io::Seek for TestFile {
+        fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+            self.0.seek(pos)
+        }
+    }
+
+    impl host::File for TestFile {
+        fn stat(&self) -> Result<host::Stat, host::ERROR> {
+            Ok(host::Stat {
+                kind: host::StatKind::File,
+                size: self.0.get_ref().len() as u64,
+                atime: 0,
+                ctime: 0,
+                mtime: 0,
+            })
+        }
+
+        fn set_len(&self, _len: u64) -> Result<(), host::ERROR> {
+            unreachable!()
+        }
+    }
+
     impl host::FileSystem for NoHost {
         fn current_dir(&self) -> Result<host::WindowsPathBuf, host::ERROR> {
             unreachable!()
@@ -1024,7 +1064,7 @@ mod tests {
             _path: &host::WindowsPath,
             _options: host::FileOptions,
         ) -> Result<Box<dyn host::File>, host::ERROR> {
-            unreachable!()
+            Ok(Box::new(TestFile(std::io::Cursor::new(vec![0; 16]))))
         }
 
         fn stat(&self, _path: &host::WindowsPath) -> Result<host::Stat, host::ERROR> {
@@ -1285,6 +1325,61 @@ mod tests {
     }
 
     #[test]
+    fn set_file_pointer_accepts_an_unaligned_high_distance_pointer() {
+        let mut machine = Machine::with_limits(Box::new(NoHost), MachineLimits::default()).unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        let create = kernel32::DLL
+            .shims
+            .iter()
+            .find(|shim| shim.name == "CreateFileA")
+            .unwrap();
+        let seek = kernel32::DLL
+            .shims
+            .iter()
+            .find(|shim| shim.name == "SetFilePointer")
+            .unwrap();
+        machine.emu.shims.register(0x2_0000, Ok(create));
+        machine.emu.shims.register(0x2_1000, Ok(seek));
+
+        {
+            let mem = machine.memory.mem();
+            mem.sub32_mut(0x2_2000, 10).copy_from_slice(b"probe.bin\0");
+            for (index, value) in [0x2_2000, 0x8000_0000, 0, 0, 3, 0x80, 0]
+                .into_iter()
+                .enumerate()
+            {
+                mem.put_pod::<u32>(0x1_0008 + index as u32 * 4, value);
+            }
+        }
+        prime_syscall(&mut machine, 0x2_0000);
+        assert!(machine.run());
+        let handle = machine.emu.x86.cpu().regs.get32(Register::EAX);
+        assert_ne!(handle, u32::MAX);
+
+        let unaligned = 0x2_3001;
+        {
+            let mem = machine.memory.mem();
+            mem.put_pod::<i32>(unaligned, 0);
+            for (index, value) in [handle, 7, unaligned, 0].into_iter().enumerate() {
+                mem.put_pod::<u32>(0x1_0008 + index as u32 * 4, value);
+            }
+        }
+        prime_syscall(&mut machine, 0x2_1000);
+        assert!(machine.run());
+        assert_eq!(machine.emu.x86.cpu().regs.get32(Register::EAX), 7);
+        assert_eq!(machine.memory.mem().get_pod::<i32>(unaligned), 0);
+
+        {
+            let mem = machine.memory.mem();
+            mem.put_pod::<i32>(unaligned, 1);
+        }
+        prime_syscall(&mut machine, 0x2_1000);
+        assert!(machine.run());
+        assert_eq!(machine.emu.x86.cpu().regs.get32(Register::EAX), 7);
+        assert_eq!(machine.memory.mem().get_pod::<i32>(unaligned), 1);
+    }
+
+    #[test]
     fn safe_cdecl_callback_reads_and_writes_guest_packets() {
         let limits = MachineLimits {
             memory_bytes: 64 << 20,
@@ -1318,6 +1413,52 @@ mod tests {
         assert_eq!(machine.memory.mem().get_pod::<u32>(packet), 0x159);
         assert_eq!(machine.emu.x86.cpu().regs.get32(Register::EAX), 37);
         assert_eq!(machine.host_call_count(), 1);
+    }
+
+    #[test]
+    fn fiber_local_slots_are_bounded_and_reuse_starts_empty() {
+        use builtin_kernel32::thread::{
+            FlsAlloc, FlsFree, FlsGetValue, FlsSetValue, TlsAlloc, TlsGetValue, TlsSetValue,
+        };
+        use std::{
+            future::Future,
+            pin::pin,
+            task::{Context, Poll, Waker},
+        };
+
+        let limits = MachineLimits {
+            memory_bytes: 64 << 20,
+            ..Default::default()
+        };
+        let mut machine = Machine::with_limits(Box::new(NoHost), limits).unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        machine.emu.x86.new_cpu();
+        machine.new_thread_impl(false, 1 << 20, 0, &[]);
+
+        let tls = TlsAlloc(&machine);
+        assert!(TlsSetValue(&mut machine, tls, 77));
+        let fls = FlsAlloc(&mut machine, 0);
+        assert_eq!(FlsGetValue(&mut machine, fls), 0);
+        assert!(FlsSetValue(&mut machine, fls, 42));
+        assert_eq!(FlsGetValue(&mut machine, fls), 42);
+        assert!(!FlsSetValue(&mut machine, u32::MAX, 1));
+        for expected in 1..64 {
+            assert_eq!(FlsAlloc(&mut machine, 0), expected);
+        }
+        assert_eq!(FlsAlloc(&mut machine, 0), u32::MAX);
+
+        let mut context = Context::from_waker(Waker::noop());
+        assert_eq!(
+            pin!(FlsFree(&mut machine, fls)).poll(&mut context),
+            Poll::Ready(true)
+        );
+        assert_eq!(
+            pin!(FlsFree(&mut machine, fls)).poll(&mut context),
+            Poll::Ready(false)
+        );
+        assert_eq!(FlsAlloc(&mut machine, 0), fls);
+        assert_eq!(FlsGetValue(&mut machine, fls), 0);
+        assert_eq!(TlsGetValue(&mut machine, tls), 77);
     }
 
     #[test]

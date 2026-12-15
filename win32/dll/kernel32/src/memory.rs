@@ -2,7 +2,7 @@ use bitflags::bitflags;
 use memory::{ExtensionsMut, Mem};
 use std::cmp::max;
 use win32_system::System;
-use win32_winapi::calling_convention;
+use win32_winapi::{ERROR, calling_convention};
 
 bitflags! {
     #[derive(Copy, Clone, Debug, Default, win32_derive::TryFromBitflags)]
@@ -206,6 +206,11 @@ pub fn VirtualAlloc(
     flAllocationType: Result<MEM, u32>,
     flProtec: Result<PAGE, u32>,
 ) -> u32 {
+    if dwSize == 0 {
+        sys.set_last_error(ERROR::INVALID_PARAMETER);
+        return 0;
+    }
+
     let memory = sys.memory_mut();
     if lpAddress != 0 {
         // Changing flags on an existing address, hopefully.
