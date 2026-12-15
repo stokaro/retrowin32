@@ -33,10 +33,9 @@ impl ImageView<'_> {
         ensure!(image_size > 0, "image size is zero");
         let headers = self.file.opt_header.SizeOfHeaders;
         ensure!(headers <= image_size, "headers exceed the image size");
-        ensure!(
-            usize::try_from(headers).is_ok_and(|headers| headers <= self.bytes.len()),
-            "headers exceed the file size"
-        );
+        // The declared header allocation can extend past EOF. The loader
+        // maps only available file bytes, and File::parse has already checked
+        // that the actual header records are present.
 
         let header_mapping =
             u32::try_from(self.bytes.len().min(PAGE_SIZE as usize)).expect("one page fits in u32");
@@ -395,6 +394,15 @@ mod tests {
         put_u32(&mut bytes, OPTIONAL_OFFSET + 96 + 44, 20);
         put_u32(&mut bytes, 0x30c, 0);
         put_u32(&mut bytes, 0x310, 8);
+        validate(&bytes).unwrap();
+    }
+
+    #[test]
+    fn accepts_headers_declared_past_eof_when_records_are_file_backed() {
+        let mut bytes = fixture();
+        // The section table and data directories are present, but the
+        // declared header allocation extends past the end of the file.
+        put_u32(&mut bytes, OPTIONAL_OFFSET + 60, 0x1000);
         validate(&bytes).unwrap();
     }
 
