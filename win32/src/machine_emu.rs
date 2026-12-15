@@ -406,9 +406,9 @@ impl MachineX<Emulator> {
 
     /// Install a cdecl guest function that dispatches to a safe host callback.
     ///
-    /// The returned 32-bit address can be stored in a guest ABI structure, for
-    /// example as HEM's `HiewGate` function pointer.  The guest retains its own
-    /// arguments, as required by cdecl.
+    /// The returned 32-bit address can be stored as a function pointer in a
+    /// guest ABI structure. The guest retains its arguments, as required by
+    /// cdecl.
     pub fn install_cdecl_callback(
         &mut self,
         callback: impl GuestCallback + 'static,
@@ -1012,7 +1012,11 @@ mod tests {
         cpu.state = x86::CPUState::SysCall;
     }
 
-    struct NoHost;
+    #[derive(Default)]
+    struct NoHost {
+        module_extensions: Vec<String>,
+        module_fixture: bool,
+    }
 
     struct TestFile(std::io::Cursor<Vec<u8>>);
 
@@ -1061,10 +1065,18 @@ mod tests {
 
         fn open(
             &self,
-            _path: &host::WindowsPath,
+            path: &host::WindowsPath,
             _options: host::FileOptions,
         ) -> Result<Box<dyn host::File>, host::ERROR> {
-            Ok(Box::new(TestFile(std::io::Cursor::new(vec![0; 16]))))
+            let bytes = if self.module_fixture {
+                if path.file_name() != Some(b"probe.widget") {
+                    return Err(host::ERROR::FILE_NOT_FOUND);
+                }
+                builtin_retrowin32_test::DLL.raw.to_vec()
+            } else {
+                vec![0; 16]
+            };
+            Ok(Box::new(TestFile(std::io::Cursor::new(bytes))))
         }
 
         fn stat(&self, _path: &host::WindowsPath) -> Result<host::Stat, host::ERROR> {
@@ -1092,6 +1104,10 @@ mod tests {
     }
 
     impl host::Host for NoHost {
+        fn module_extensions(&self) -> &[String] {
+            &self.module_extensions
+        }
+
         fn exit(&self, _status: u32) {
             unreachable!()
         }
@@ -1172,7 +1188,7 @@ mod tests {
             host_calls: None,
             bulk_memory_bytes: None,
         };
-        let mut machine = Machine::with_limits(Box::new(NoHost), limits).unwrap();
+        let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
         machine
             .memory
             .mem()
@@ -1204,7 +1220,7 @@ mod tests {
             host_calls: None,
             bulk_memory_bytes: Some(16),
         };
-        let mut machine = Machine::with_limits(Box::new(NoHost), limits).unwrap();
+        let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
         machine
             .memory
             .mem()
@@ -1240,7 +1256,7 @@ mod tests {
             host_calls: Some(0),
             bulk_memory_bytes: None,
         };
-        let mut machine = Machine::with_limits(Box::new(NoHost), limits).unwrap();
+        let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
         machine.emu.x86.new_cpu().state = x86::CPUState::SysCall;
 
         assert!(!machine.run());
@@ -1255,7 +1271,8 @@ mod tests {
 
     #[test]
     fn no_runnable_cpu_becomes_a_stable_error() {
-        let mut machine = Machine::with_limits(Box::new(NoHost), MachineLimits::default()).unwrap();
+        let mut machine =
+            Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();
         machine.emu.x86.new_cpu().state = x86::CPUState::Free;
 
         assert!(!machine.run());
@@ -1269,7 +1286,8 @@ mod tests {
 
     #[test]
     fn unknown_shim_reference_becomes_a_stable_error() {
-        let mut machine = Machine::with_limits(Box::new(NoHost), MachineLimits::default()).unwrap();
+        let mut machine =
+            Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();
         prime_syscall(&mut machine, 0x2_0000);
 
         assert!(!machine.run());
@@ -1283,7 +1301,8 @@ mod tests {
 
     #[test]
     fn invalid_shim_stack_becomes_a_stable_error() {
-        let mut machine = Machine::with_limits(Box::new(NoHost), MachineLimits::default()).unwrap();
+        let mut machine =
+            Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();
         let cpu = machine.emu.x86.new_cpu();
         cpu.regs.set32(Register::ESP, u32::MAX - 1);
         cpu.state = x86::CPUState::SysCall;
@@ -1299,7 +1318,8 @@ mod tests {
 
     #[test]
     fn restricted_shim_is_rejected_before_dispatch() {
-        let mut machine = Machine::with_limits(Box::new(NoHost), MachineLimits::default()).unwrap();
+        let mut machine =
+            Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();
         machine.emu.shims.register(0x2_0000, Ok(&TEST_SHIM));
         machine.restrict_shims(std::iter::empty::<&str>());
         prime_syscall(&mut machine, 0x2_0000);
@@ -1315,7 +1335,8 @@ mod tests {
 
     #[test]
     fn restricted_shim_profile_dispatches_an_allowed_service() {
-        let mut machine = Machine::with_limits(Box::new(NoHost), MachineLimits::default()).unwrap();
+        let mut machine =
+            Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();
         machine.emu.shims.register(0x2_0000, Ok(&TEST_SHIM));
         machine.restrict_shims(["TestShim"]);
         prime_syscall(&mut machine, 0x2_0000);
@@ -1326,7 +1347,8 @@ mod tests {
 
     #[test]
     fn set_file_pointer_accepts_an_unaligned_high_distance_pointer() {
-        let mut machine = Machine::with_limits(Box::new(NoHost), MachineLimits::default()).unwrap();
+        let mut machine =
+            Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();
         machine.prepare_process("probe.exe".into()).unwrap();
         let create = kernel32::DLL
             .shims
@@ -1387,7 +1409,7 @@ mod tests {
             host_calls: Some(1),
             bulk_memory_bytes: None,
         };
-        let mut machine = Machine::with_limits(Box::new(NoHost), limits).unwrap();
+        let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
         machine.prepare_process("probe.exe".into()).unwrap();
         let callback = machine
             .install_cdecl_callback(|mut call: GuestCall<'_>| {
@@ -1430,7 +1452,7 @@ mod tests {
             memory_bytes: 64 << 20,
             ..Default::default()
         };
-        let mut machine = Machine::with_limits(Box::new(NoHost), limits).unwrap();
+        let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
         machine.prepare_process("probe.exe".into()).unwrap();
         machine.emu.x86.new_cpu();
         machine.new_thread_impl(false, 1 << 20, 0, &[]);
@@ -1469,7 +1491,7 @@ mod tests {
             host_calls: Some(2),
             bulk_memory_bytes: None,
         };
-        let mut machine = Machine::with_limits(Box::new(NoHost), limits).unwrap();
+        let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
         machine.prepare_process("probe.exe".into()).unwrap();
         let callback = machine
             .install_cdecl_callback(|mut call: GuestCall<'_>| {
@@ -1500,7 +1522,7 @@ mod tests {
             host_calls: Some(2),
             bulk_memory_bytes: None,
         };
-        let mut machine = Machine::with_limits(Box::new(NoHost), limits).unwrap();
+        let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
         machine.prepare_process("probe.exe".into()).unwrap();
         // mov eax,[esp+4]; push 41; call eax; add esp,4; ret
         let line = machine
@@ -1534,7 +1556,7 @@ mod tests {
     #[test]
     fn safe_cdecl_callback_rejects_an_invalid_guest_packet() {
         let mut machine = Machine::with_limits(
-            Box::new(NoHost),
+            Box::new(NoHost::default()),
             MachineLimits {
                 memory_bytes: 64 << 20,
                 instructions: Some(100),
@@ -1571,7 +1593,7 @@ mod tests {
     #[test]
     fn portable_dll_lifecycle_loads_then_calls_a_host_callback() {
         let mut machine = Machine::with_limits(
-            Box::new(NoHost),
+            Box::new(NoHost::default()),
             MachineLimits {
                 memory_bytes: 64 << 20,
                 instructions: Some(50_000),
@@ -1636,9 +1658,31 @@ mod tests {
     }
 
     #[test]
+    fn host_module_extension_is_used_for_load_lookup_and_detach() {
+        let host = NoHost {
+            module_extensions: vec!["widget".into()],
+            module_fixture: true,
+        };
+        let mut machine = Machine::with_limits(Box::new(host), MachineLimits::default()).unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        assert_eq!(machine.resolve_dll("PROBE.CPL").name(), "probe.cpl.dll");
+        assert_eq!(machine.resolve_dll("PROBE.WIDGET").name(), "probe.widget");
+
+        machine.start_load_dll("PROBE.WIDGET".into()).unwrap();
+        run_bounded(&mut machine);
+        let module = machine.take_task_result().unwrap().unwrap();
+        assert_ne!(module, 0);
+        assert!(machine.module_image_range("probe.widget").is_some());
+        machine.start_unload_dll("probe.WIDGET".into()).unwrap();
+        run_bounded(&mut machine);
+        assert_eq!(machine.take_task_result().unwrap().unwrap(), module);
+        assert!(machine.module_image_range("probe.widget").is_none());
+    }
+
+    #[test]
     fn portable_dll_lifecycle_calls_process_detach_once() {
         let mut machine = Machine::with_limits(
-            Box::new(NoHost),
+            Box::new(NoHost::default()),
             MachineLimits {
                 memory_bytes: 64 << 20,
                 instructions: Some(50_000),

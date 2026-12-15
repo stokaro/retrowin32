@@ -1,5 +1,5 @@
 use super::{file::HFILE, get_state};
-use crate::loader::{load_dll, normalize_module_name};
+use crate::loader::load_dll;
 use memory::{Extensions, Pod};
 use pe::ImportSymbol;
 use win32_system::System;
@@ -11,11 +11,12 @@ use win32_winapi::{
 
 #[win32_derive::dllexport]
 pub fn GetModuleHandleA(sys: &dyn System, lpModuleName: Option<&str>) -> HMODULE {
-    let state = get_state(sys);
     let Some(name) = lpModuleName else {
-        return HMODULE::from_raw(state.image_base);
+        return HMODULE::from_raw(get_state(sys).image_base);
     };
-    let name = normalize_module_name(name);
+    let resolution = sys.resolve_dll(name);
+    let name = resolution.name();
+    let state = get_state(sys);
 
     let Some((&hmodule, _)) = state.modules.iter().find(|(_, dll)| dll.name == name) else {
         sys.set_last_error(ERROR::MOD_NOT_FOUND);

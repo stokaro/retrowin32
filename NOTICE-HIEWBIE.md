@@ -2,11 +2,10 @@
 
 This fork starts at upstream revision
 `7c9243072755da54054bcaa9e1351371af638ded`, where the original project was
-declared abandoned. Its purpose is the optional portable runtime for
-[hiewbie](https://github.com/stokaro/hiewbie) legacy HEM modules.
+declared abandoned. [Hiewbie](https://github.com/stokaro/hiewbie) uses it as
+the optional portable runtime for legacy HEM modules.
 
-The supported profile is intentionally narrower than general Windows
-emulation:
+Hiewbie selects the following restricted host profile:
 
 - pure-Rust x86-32 execution and PE32 loading;
 - a small, module-specific Win32 service set;
@@ -17,7 +16,7 @@ emulation:
   budgets;
 - stable diagnostics for every denied or unsupported operation.
 
-The fork retains the upstream Apache-2.0 license and history. hiewbie keeps it
+The fork retains the upstream Apache-2.0 license and history. Hiewbie keeps it
 outside the ordinary editor dependency graph and ships it only in explicit
 legacy-enabled artifacts. Original HEM modules remain user-supplied and are
 not part of this repository.

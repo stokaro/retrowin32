@@ -215,14 +215,22 @@ async fn load_imports(sys: &mut dyn System, base: u32, imports_addr: &pe::IMAGE_
     }
 }
 
-/// TODO: any direct user of this misses out on the aliasing performed in resolve_dll.
-pub fn normalize_module_name(name: &str) -> String {
+/// Normalize a module name before applying builtin aliases or looking it up.
+pub fn normalize_module_name(name: &str, extensions: &[String]) -> String {
     let mut name = name.to_ascii_lowercase();
-    if !name.ends_with(".dll")
-        && !name.ends_with(".exe")
-        && !name.ends_with(".hem")
-        && !name.ends_with(".")
-    {
+    let file_name = name.rsplit(['\\', '/']).next().unwrap_or_default();
+    let preserve = file_name.rsplit_once('.').is_some_and(|(_, suffix)| {
+        suffix.is_empty()
+            || matches!(suffix, "dll" | "exe")
+            || extensions.is_empty()
+            || extensions.iter().any(|extension| {
+                extension
+                    .strip_prefix('.')
+                    .unwrap_or(extension)
+                    .eq_ignore_ascii_case(suffix)
+            })
+    });
+    if !file_name.is_empty() && !preserve {
         name.push_str(".dll");
     }
     name
@@ -233,12 +241,33 @@ mod tests {
     use super::normalize_module_name;
 
     #[test]
-    fn preserves_legacy_hem_extension() {
+    fn preserves_explicit_suffixes_and_applies_host_overrides() {
+        for (name, expected) in [
+            ("KERNEL32", "kernel32.dll"),
+            ("module.", "module."),
+            ("module.OCX", "module.ocx"),
+            ("plugins.v1\\module", "plugins.v1\\module.dll"),
+            ("plugins.v1/module", "plugins.v1/module.dll"),
+        ] {
+            assert_eq!(normalize_module_name(name, &[]), expected);
+        }
+        let extensions = [".PLUG".to_owned()];
         assert_eq!(
-            normalize_module_name("PeEntryPointHere.hem"),
-            "peentrypointhere.hem"
+            normalize_module_name("module.plug", &extensions),
+            "module.plug"
         );
-        assert_eq!(normalize_module_name("KERNEL32"), "kernel32.dll");
+        assert_eq!(
+            normalize_module_name("module.ocx", &extensions),
+            "module.ocx.dll"
+        );
+        assert_eq!(
+            normalize_module_name("module.dll", &extensions),
+            "module.dll"
+        );
+        assert_eq!(
+            normalize_module_name("module.exe", &extensions),
+            "module.exe"
+        );
     }
 }
 
@@ -389,7 +418,7 @@ pub async fn start_exe(
     sys.new_thread(false, stack_size, 0, &[]);
 
     let filename = std::str::from_utf8(path.file_name().unwrap()).unwrap();
-    let module_name = normalize_module_name(&filename);
+    let module_name = normalize_module_name(filename, sys.host().module_extensions());
 
     let module = load_one_module(sys.memory_mut(), module_name, &buf, &file, relocate)?;
     let image_base = module.image_base;
@@ -523,7 +552,8 @@ pub async fn load_dll(sys: &mut dyn System, name: &str) -> anyhow::Result<HMODUL
 /// DLL can run its CRT terminators while its imports and module handle are
 /// still valid.
 pub async fn unload_dll(sys: &mut dyn System, name: &str) -> anyhow::Result<HMODULE> {
-    let module_name = normalize_module_name(name);
+    let resolution = sys.resolve_dll(name);
+    let module_name = resolution.name();
     let (hmodule, image_base, entry_point) = {
         let state = get_state(sys);
         let (&hmodule, module) = state

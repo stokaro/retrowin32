@@ -2,13 +2,12 @@
 
 ## Working on the fork
 
-- `hiewbie/portable-hem` is the default branch and the integration branch for
-  Hiewbie. Base runtime changes on it and pin Hiewbie to an exact tested
-  revision. Preserve its published history during upstream syncs.
-- `main` retains the fork's upstream-facing history. Keep Hiewbie-only policy
-  out of new changes there. For a submission to the original project, start
-  a separate topic from `upstream/main` at `evmar/retrowin32` and carry only
-  the independently useful change and its tests.
+- `main` is the default branch and the target for all contributions to this
+  fork. Downstream consumers pin exact tested revisions from `main`. Preserve
+  its published history during upstream syncs.
+- For a submission to the original project, start a separate topic from
+  `upstream/main` at `evmar/retrowin32` and carry the independently useful
+  change and its tests.
 - Use short-lived topic branches and pull requests. Review the current diff,
   wait for checks on the final revision, and squash-merge. If a consumer
   already pins a topic commit, preserve that commit on a maintained branch or
@@ -51,6 +50,21 @@ $ ./target/lto/retrowin32 [flags] path/to/some.exe arg1 arg2
 ```
 
 See `retrowin32 --help` for a list of flags.
+
+### Module naming and code pages
+
+The loader preserves explicit file extensions and appends `.dll` to a name
+without an extension. A host can provide `Host::module_extensions` to select
+the additional extensions it wants to preserve alongside `.dll` and `.exe`.
+The CLI accepts the same list through repeatable `--module-extension` options.
+For example, `--module-extension ocx --module-extension cpl` also recognizes
+`.ocx` and `.cpl` in that mode. This controls name resolution. The host still
+owns file access and any module allowlist.
+
+`Host::code_pages` selects the guest's ANSI and OEM defaults. The CLI exposes
+the same settings as `--ansi-code-page` and `--oem-code-page`. The choices are
+Windows-1252 and IBM437, with ANSI defaulting to Windows-1252 and OEM defaulting
+to IBM437. Explicit UTF-8 conversion remains available through the Win32 APIs.
 
 ### Tracing
 

@@ -41,7 +41,7 @@ where
     pub fn set_external_dlls(&mut self, dlls: Vec<String>) {
         self.external_dlls = dlls
             .into_iter()
-            .map(|dll| kernel32::loader::normalize_module_name(&dll))
+            .map(|dll| kernel32::loader::normalize_module_name(&dll, self.host.module_extensions()))
             .collect();
     }
 
@@ -188,7 +188,7 @@ impl System for Machine {
     }
 
     fn resolve_dll(&self, filename: &str) -> DLLResolution {
-        resolve_dll(&self.external_dlls, &filename)
+        resolve_dll(&self.external_dlls, filename, self.host.module_extensions())
     }
 
     fn register_shims(&mut self, export_to_shim: &[(u32, &'static Shim)]) {

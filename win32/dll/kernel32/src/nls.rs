@@ -2,7 +2,10 @@
 
 use bitflags::bitflags;
 use memory::{Extensions, ExtensionsMut};
-use win32_system::System;
+use win32_system::{
+    System,
+    host::{CodePages, LegacyCodePage},
+};
 use win32_winapi::{Str16, calling_convention::ArrayOut};
 
 /// Code pages
@@ -11,30 +14,42 @@ pub enum CP {
     /// The system default Windows ANSI code page.
     ACP = 0,
     OEMCP = 1,
+    IBM437 = 437,
     WINDOWS_1252 = 1252,
     UTF8 = 65001,
 }
 
+impl CP {
+    /// UTF-8 has no single-byte implementation.
+    fn legacy(self, pages: CodePages) -> Option<LegacyCodePage> {
+        match self {
+            Self::ACP => Some(pages.ansi),
+            Self::OEMCP => Some(pages.oem),
+            Self::IBM437 => Some(LegacyCodePage::Ibm437),
+            Self::WINDOWS_1252 => Some(LegacyCodePage::Windows1252),
+            Self::UTF8 => None,
+        }
+    }
+}
+
 #[win32_derive::dllexport]
 pub fn GetACP(sys: &dyn System) -> u32 {
-    1252 // windows-1252
+    sys.host().code_pages().ansi as u32
 }
 
 #[win32_derive::dllexport]
 pub fn GetOEMCP(sys: &dyn System) -> u32 {
-    // The portable host currently exposes one deterministic single-byte code
-    // page for both ANSI and OEM conversions.
-    CP::WINDOWS_1252 as u32
+    sys.host().code_pages().oem as u32
 }
 
 #[win32_derive::dllexport]
 pub fn GetConsoleOutputCP(sys: &dyn System) -> u32 {
-    CP::ACP as u32
+    GetOEMCP(sys)
 }
 
 #[win32_derive::dllexport]
 pub fn IsValidCodePage(sys: &dyn System, CodePage: u32) -> bool {
-    CodePage == 1252
+    matches!(CodePage, 437 | 1252 | 65001)
 }
 
 #[win32_derive::dllexport]
@@ -83,18 +98,18 @@ pub fn MultiByteToWideChar(
     }
 
     let source = sys.mem().sub32(src_addr, src_len);
-    let converted = match code_page {
-        CP::UTF8 => match std::str::from_utf8(source) {
+    let converted = match code_page.legacy(sys.host().code_pages()) {
+        None => match std::str::from_utf8(source) {
             Ok(text) => text.encode_utf16().collect::<Vec<_>>(),
             Err(_) if flags.contains(MB::ERR_INVALID_CHARS) => return 0,
             Err(_) => String::from_utf8_lossy(source)
                 .encode_utf16()
                 .collect::<Vec<_>>(),
         },
-        CP::ACP | CP::OEMCP | CP::WINDOWS_1252 => source
+        Some(page) => source
             .iter()
             .copied()
-            .map(decode_windows_1252)
+            .map(|byte| decode_legacy(page, byte))
             .collect::<Vec<_>>(),
     };
     let Ok(required) = u32::try_from(converted.len()) else {
@@ -126,6 +141,40 @@ bitflags! {
 
 fn strlen16(buf: &[u8]) -> usize {
     buf.into_iter_pod::<u16>().position(|c| c == 0).unwrap()
+}
+
+// High bytes of the IBM 437 OEM code page. Low bytes match ASCII.
+const IBM437_HIGH: [u16; 128] = [
+    0x00C7, 0x00FC, 0x00E9, 0x00E2, 0x00E4, 0x00E0, 0x00E5, 0x00E7, 0x00EA, 0x00EB, 0x00E8, 0x00EF,
+    0x00EE, 0x00EC, 0x00C4, 0x00C5, 0x00C9, 0x00E6, 0x00C6, 0x00F4, 0x00F6, 0x00F2, 0x00FB, 0x00F9,
+    0x00FF, 0x00D6, 0x00DC, 0x00A2, 0x00A3, 0x00A5, 0x20A7, 0x0192, 0x00E1, 0x00ED, 0x00F3, 0x00FA,
+    0x00F1, 0x00D1, 0x00AA, 0x00BA, 0x00BF, 0x2310, 0x00AC, 0x00BD, 0x00BC, 0x00A1, 0x00AB, 0x00BB,
+    0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x2561, 0x2562, 0x2556, 0x2555, 0x2563, 0x2551, 0x2557,
+    0x255D, 0x255C, 0x255B, 0x2510, 0x2514, 0x2534, 0x252C, 0x251C, 0x2500, 0x253C, 0x255E, 0x255F,
+    0x255A, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256C, 0x2567, 0x2568, 0x2564, 0x2565, 0x2559,
+    0x2558, 0x2552, 0x2553, 0x256B, 0x256A, 0x2518, 0x250C, 0x2588, 0x2584, 0x258C, 0x2590, 0x2580,
+    0x03B1, 0x00DF, 0x0393, 0x03C0, 0x03A3, 0x03C3, 0x00B5, 0x03C4, 0x03A6, 0x0398, 0x03A9, 0x03B4,
+    0x221E, 0x03C6, 0x03B5, 0x2229, 0x2261, 0x00B1, 0x2265, 0x2264, 0x2320, 0x2321, 0x00F7, 0x2248,
+    0x00B0, 0x2219, 0x00B7, 0x221A, 0x207F, 0x00B2, 0x25A0, 0x00A0,
+];
+
+fn decode_legacy(page: LegacyCodePage, byte: u8) -> u16 {
+    match page {
+        LegacyCodePage::Windows1252 => decode_windows_1252(byte),
+        LegacyCodePage::Ibm437 if byte < 128 => u16::from(byte),
+        LegacyCodePage::Ibm437 => IBM437_HIGH[usize::from(byte - 128)],
+    }
+}
+
+fn encode_legacy(page: LegacyCodePage, unit: u16) -> Option<u8> {
+    match page {
+        LegacyCodePage::Windows1252 => encode_windows_1252(unit),
+        LegacyCodePage::Ibm437 if unit < 128 => Some(unit as u8),
+        LegacyCodePage::Ibm437 => IBM437_HIGH
+            .iter()
+            .position(|&entry| entry == unit)
+            .map(|index| 128 + index as u8),
+    }
 }
 
 fn decode_windows_1252(byte: u8) -> u16 {
@@ -242,14 +291,14 @@ pub fn WideCharToMultiByte(
     let source = src.into_iter_pod::<u16>().collect::<Vec<_>>();
     let default = lpDefaultChar.map(|value| *value as u8).unwrap_or(b'?');
     let mut used_default = false;
-    let converted = match code_page {
-        CP::UTF8 => match encode_utf16_as_utf8(&source, flags.contains(WC::ERR_INVALID_CHARS)) {
+    let converted = match code_page.legacy(sys.host().code_pages()) {
+        None => match encode_utf16_as_utf8(&source, flags.contains(WC::ERR_INVALID_CHARS)) {
             Some(output) => output,
             None => return 0,
         },
-        CP::ACP | CP::OEMCP | CP::WINDOWS_1252 => source
+        Some(page) => source
             .iter()
-            .map(|&code_unit| match encode_windows_1252(code_unit) {
+            .map(|&code_unit| match encode_legacy(page, code_unit) {
                 Some(byte) => byte,
                 None => {
                     used_default = true;
@@ -306,6 +355,32 @@ mod tests {
         for byte in u8::MIN..=u8::MAX {
             let code_unit = decode_windows_1252(byte);
             assert_eq!(encode_windows_1252(code_unit), Some(byte));
+        }
+    }
+
+    #[test]
+    fn legacy_defaults_are_configurable_independently() {
+        let defaults = CodePages::default();
+        assert_eq!(CP::ACP.legacy(defaults), Some(LegacyCodePage::Windows1252));
+        assert_eq!(CP::OEMCP.legacy(defaults), Some(LegacyCodePage::Ibm437));
+        let swapped = CodePages {
+            ansi: defaults.oem,
+            oem: defaults.ansi,
+        };
+        assert_eq!(CP::ACP.legacy(swapped), Some(LegacyCodePage::Ibm437));
+        assert_eq!(CP::OEMCP.legacy(swapped), Some(LegacyCodePage::Windows1252));
+        assert_eq!(CP::IBM437.legacy(swapped), Some(LegacyCodePage::Ibm437));
+        assert_eq!(CP::UTF8.legacy(defaults), None);
+    }
+
+    #[test]
+    fn ibm437_round_trips_every_byte() {
+        let page = LegacyCodePage::Ibm437;
+        assert_eq!(decode_legacy(page, 0x80), 'Ç' as u16);
+        assert_eq!(decode_legacy(page, 0xdb), '█' as u16);
+        assert_eq!(encode_legacy(page, '€' as u16), None);
+        for byte in 0..=u8::MAX {
+            assert_eq!(encode_legacy(page, decode_legacy(page, byte)), Some(byte));
         }
     }
 
@@ -501,9 +576,10 @@ pub fn GetStringTypeA(
     if checked_output(mem, lpCharType, count).is_none() {
         return false;
     }
+    let page = sys.host().code_pages().ansi;
     for index in 0..count {
         let byte = mem.get_pod::<u8>(lpSrcStr + index);
-        mem.put_pod::<u16>(lpCharType + index * 2, ctype1(decode_windows_1252(byte)));
+        mem.put_pod::<u16>(lpCharType + index * 2, ctype1(decode_legacy(page, byte)));
     }
     true
 }

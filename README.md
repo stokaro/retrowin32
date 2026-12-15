@@ -7,7 +7,7 @@ Take a win32 `.exe` file and run it in a web browser or a Mac.
 
 See [some demos](https://evmar.github.io/retrowin32/).
 
-## Why this fork exists
+## Fork maintenance
 
 [Hiewbie](https://github.com/stokaro/hiewbie) uses this fork as its optional
 portable runtime for legacy 32-bit HIEW extension modules (HEMs). It loads
@@ -17,16 +17,20 @@ without requiring the user to have 32-bit Windows.
 
 The [Hiewbie maintenance profile](NOTICE-HIEWBIE.md) limits what a guest can
 do. Hiewbie selects the allowed Win32 services, supplies host operations, and
-enforces resource budgets. Building or adding a Win32 export does not grant
-that export to a HEM plug-in.
+enforces resource budgets. Its allowlist controls which exports a plug-in can
+call.
 
-Many fixes are useful to other embedders of the same x86 and PE32 runtime.
-Examples include correct DLL detach ordering, reentrant host callbacks, and
-safer handling of PE relocations and Win32 arguments. The maintenance and test
-scope remains the HEM path. Some services implement only the behavior it needs,
-such as per-thread fiber-local values and basic character classification for
-the MSVC runtime. General Windows application compatibility remains unqualified.
-See [Working on the fork](HACKING.md#working-on-the-fork).
+The fork keeps the original native and browser targets and maintains the
+x86 and PE32 runtime as a general emulator. DLL detach ordering, reentrant
+host callbacks, and safer handling of PE relocations and Win32 arguments are
+common runtime changes. Module filename handling and default code pages are
+configurable by each host. Hiewbie owns its service allowlist and execution
+limits.
+
+PE32 plug-ins have focused compatibility tests. Some Win32 services remain
+partial, including per-thread fiber-local storage and `CT_CTYPE1` character
+classification. See [Working on the fork](HACKING.md#working-on-the-fork) to
+contribute to `main`.
 
 ## Upstream status
 
