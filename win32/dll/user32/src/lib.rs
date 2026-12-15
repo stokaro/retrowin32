@@ -2,6 +2,7 @@
 #![allow(non_camel_case_types)]
 
 mod builtin;
+mod clipboard;
 mod dialog;
 mod keyboard;
 mod menu;

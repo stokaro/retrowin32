@@ -93,7 +93,10 @@ impl CPU {
     /// Jump to an address, verifying it's within valid bounds.
     pub fn jmp(&mut self, mem: Mem, addr: u32) {
         if addr < 0x1000 {
-            self.err(format!("jmp to null page addr={addr:x}"));
+            self.err(format!(
+                "jmp to null page addr={addr:x} after {:x}",
+                self.regs.eip
+            ));
             return;
         }
         if mem.is_oob::<u8>(addr) && addr != MAGIC_ADDR {
@@ -399,6 +402,20 @@ mod tests {
             CPUState::Error(
                 "guest bulk-memory work limit reached: used 2, requested 2, limit 3 bytes".into()
             )
+        );
+    }
+
+    #[test]
+    fn null_page_jump_reports_the_instruction_boundary() {
+        let bytes = [0_u8; 1];
+        let mut cpu = CPU::default();
+        cpu.regs.eip = 0x1234;
+
+        cpu.jmp(Mem::from_slice(&bytes), 0);
+
+        assert_eq!(
+            cpu.state,
+            CPUState::Error("jmp to null page addr=0 after 1234".into())
         );
     }
 }

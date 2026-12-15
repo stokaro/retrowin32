@@ -2955,6 +2955,34 @@ mod wrappers {
             result.into()
         }
     }
+    pub unsafe fn GetSystemTimePreciseAsFileTime(
+        sys: &mut dyn System,
+        stack_args: u32,
+    ) -> ABIReturn {
+        use kernel32::time::*;
+        unsafe {
+            let mem = sys.mem().detach();
+            let lpSystemTimeAsFileTime =
+                <Option<&mut FILETIME>>::from_stack(mem, stack_args + 0u32);
+            let __trace_record = if trace::enabled("kernel32/time") {
+                trace::Record::new(
+                    kernel32::time::GetSystemTimePreciseAsFileTime_pos,
+                    "kernel32/time",
+                    "GetSystemTimePreciseAsFileTime",
+                    &[("lpSystemTimeAsFileTime", &lpSystemTimeAsFileTime)],
+                )
+                .enter()
+            } else {
+                None
+            };
+            let result =
+                kernel32::time::GetSystemTimePreciseAsFileTime(sys, lpSystemTimeAsFileTime);
+            if let Some(mut __trace_record) = __trace_record {
+                __trace_record.exit(&result);
+            }
+            result.into()
+        }
+    }
     pub unsafe fn GetThreadLocale(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
         use kernel32::nls::*;
         unsafe {
@@ -6856,7 +6884,7 @@ mod wrappers {
         }
     }
 }
-const SHIMS: [Shim; 248usize] = [
+const SHIMS: [Shim; 249usize] = [
     Shim {
         name: "AcquireSRWLockExclusive",
         func: Handler::Sync(wrappers::AcquireSRWLockExclusive),
@@ -7272,6 +7300,10 @@ const SHIMS: [Shim; 248usize] = [
     Shim {
         name: "GetSystemTimeAsFileTime",
         func: Handler::Sync(wrappers::GetSystemTimeAsFileTime),
+    },
+    Shim {
+        name: "GetSystemTimePreciseAsFileTime",
+        func: Handler::Sync(wrappers::GetSystemTimePreciseAsFileTime),
     },
     Shim {
         name: "GetThreadLocale",

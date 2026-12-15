@@ -1,5 +1,6 @@
 use crate::{
     HBRUSH,
+    clipboard::Clipboard,
     message::MessageQueue,
     timer::Timers,
     window::{SW, WS, Window, WindowType},
@@ -21,6 +22,7 @@ pub struct State {
 
     pub messages: MessageQueue,
     pub timers: Timers,
+    pub clipboard: Clipboard,
 }
 
 impl Default for State {
@@ -34,6 +36,7 @@ impl Default for State {
             active_window: HWND::null(),
             messages: MessageQueue::default(),
             timers: Timers::default(),
+            clipboard: Clipboard::default(),
         }
     }
 }

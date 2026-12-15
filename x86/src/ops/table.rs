@@ -211,6 +211,7 @@ const OP_TAB: [Option<OpImp>; 2553] = {
     tab[iced_x86::Code::Sar_rm32_imm8 as usize] = Some(sar_rm32_imm8);
     tab[iced_x86::Code::Sar_rm32_1 as usize] = Some(sar_rm32_imm8);
     tab[iced_x86::Code::Sar_rm32_CL as usize] = Some(sar_rm32_cl);
+    tab[iced_x86::Code::Sar_rm8_imm8 as usize] = Some(sar_rm8_imm8);
     tab[iced_x86::Code::Sar_rm8_1 as usize] = Some(sar_rm8_imm8);
     tab[iced_x86::Code::Sar_rm8_CL as usize] = Some(sar_rm8_cl);
 
@@ -259,6 +260,7 @@ const OP_TAB: [Option<OpImp>; 2553] = {
     tab[iced_x86::Code::Add_r8_rm8 as usize] = Some(add_r8_rm8);
     tab[iced_x86::Code::Adc_rm32_r32 as usize] = Some(adc_rm32_rm32);
     tab[iced_x86::Code::Adc_r32_rm32 as usize] = Some(adc_rm32_rm32);
+    tab[iced_x86::Code::Adc_rm32_imm32 as usize] = Some(adc_rm32_imm32);
     tab[iced_x86::Code::Adc_rm32_imm8 as usize] = Some(adc_rm32_imm8);
     tab[iced_x86::Code::Adc_rm16_imm8 as usize] = Some(adc_rm16_imm8);
     tab[iced_x86::Code::Adc_rm8_r8 as usize] = Some(adc_rm8_rm8);
@@ -393,6 +395,7 @@ const OP_TAB: [Option<OpImp>; 2553] = {
     tab[iced_x86::Code::Fst_m32fp as usize] = Some(fst_m32fp);
     tab[iced_x86::Code::Fstp_m64fp as usize] = Some(fstp_m64fp);
     tab[iced_x86::Code::Fstp_m32fp as usize] = Some(fstp_m32fp);
+    tab[iced_x86::Code::Fstp_m80fp as usize] = Some(fstp_m80fp);
     tab[iced_x86::Code::Fstp_sti as usize] = Some(fstp_sti);
     tab[iced_x86::Code::Fistp_m64int as usize] = Some(fistp_m64int);
     tab[iced_x86::Code::Fistp_m32int as usize] = Some(fistp_m32int);
@@ -460,6 +463,7 @@ const OP_TAB: [Option<OpImp>; 2553] = {
 
     tab[iced_x86::Code::Fxch_st0_sti as usize] = Some(fxch_st0_sti);
     tab[iced_x86::Code::Ftst as usize] = Some(ftst);
+    tab[iced_x86::Code::Fxam as usize] = Some(fxam);
     tab[iced_x86::Code::Fcom_m64fp as usize] = Some(fcom_m32fp);
     tab[iced_x86::Code::Fcom_m32fp as usize] = Some(fcom_m32fp);
     tab[iced_x86::Code::Fcom_st0_sti as usize] = Some(fcom_st0_sti);
@@ -467,6 +471,7 @@ const OP_TAB: [Option<OpImp>; 2553] = {
     tab[iced_x86::Code::Fcomp_m64fp as usize] = Some(fcomp_m64fp);
     tab[iced_x86::Code::Fcomp_st0_sti as usize] = Some(fcomp_st0_sti);
     tab[iced_x86::Code::Fcompp as usize] = Some(fcompp);
+    tab[iced_x86::Code::Fucom_st0_sti as usize] = Some(fucom_st0_sti);
     tab[iced_x86::Code::Fucomp_st0_sti as usize] = Some(fucomp_st0_sti);
     tab[iced_x86::Code::Fcomi_st0_sti as usize] = Some(fcomi_st0_sti);
     tab[iced_x86::Code::Fucomi_st0_sti as usize] = Some(fucomi_st0_sti);
@@ -507,6 +512,7 @@ const OP_TAB: [Option<OpImp>; 2553] = {
     tab[iced_x86::Code::Por_mm_mmm64 as usize] = Some(por_mm_mmm64);
     tab[iced_x86::Code::Pxor_mm_mmm64 as usize] = Some(pxor_mm_mmm64);
     tab[iced_x86::Code::Xorps_xmm_xmmm128 as usize] = Some(xorps_xmm_xmmm128);
+    tab[iced_x86::Code::Andps_xmm_xmmm128 as usize] = Some(andps_xmm_xmmm128);
     tab[iced_x86::Code::Pxor_xmm_xmmm128 as usize] = Some(pxor_xmm_xmmm128);
     tab[iced_x86::Code::Pcmpeqb_xmm_xmmm128 as usize] = Some(pcmpeqb_xmm_xmmm128);
     tab[iced_x86::Code::Pand_xmm_xmmm128 as usize] = Some(pand_xmm_xmmm128);
@@ -533,6 +539,17 @@ const OP_TAB: [Option<OpImp>; 2553] = {
     tab[iced_x86::Code::Movss_xmmm32_xmm as usize] = Some(movss_xmmm32_xmm);
     tab[iced_x86::Code::Movq_xmm_xmmm64 as usize] = Some(movq_xmm_xmmm64);
     tab[iced_x86::Code::Movq_xmmm64_xmm as usize] = Some(movq_xmmm64_xmm);
+    tab[iced_x86::Code::Cvtdq2pd_xmm_xmmm64 as usize] = Some(cvtdq2pd_xmm_xmmm64);
+    tab[iced_x86::Code::Cvtsi2sd_xmm_rm32 as usize] = Some(cvtsi2sd_xmm_rm32);
+    tab[iced_x86::Code::Cvttsd2si_r32_xmmm64 as usize] = Some(cvttsd2si_r32_xmmm64);
+    tab[iced_x86::Code::Ucomisd_xmm_xmmm64 as usize] = Some(ucomisd_xmm_xmmm64);
+    tab[iced_x86::Code::Comisd_xmm_xmmm64 as usize] = Some(comisd_xmm_xmmm64);
+    tab[iced_x86::Code::Addsd_xmm_xmmm64 as usize] = Some(addsd_xmm_xmmm64);
+    tab[iced_x86::Code::Subsd_xmm_xmmm64 as usize] = Some(subsd_xmm_xmmm64);
+    tab[iced_x86::Code::Mulsd_xmm_xmmm64 as usize] = Some(mulsd_xmm_xmmm64);
+    tab[iced_x86::Code::Divsd_xmm_xmmm64 as usize] = Some(divsd_xmm_xmmm64);
+    tab[iced_x86::Code::Minsd_xmm_xmmm64 as usize] = Some(minsd_xmm_xmmm64);
+    tab[iced_x86::Code::Maxsd_xmm_xmmm64 as usize] = Some(maxsd_xmm_xmmm64);
     tab[iced_x86::Code::Movq_mm_mmm64 as usize] = Some(movq_mmm64_mmm64);
     tab[iced_x86::Code::Movq_mmm64_mm as usize] = Some(movq_mmm64_mmm64);
     tab[iced_x86::Code::Movd_mm_rm32 as usize] = Some(movd_mm_rm32);
@@ -564,6 +581,10 @@ const OP_TAB: [Option<OpImp>; 2553] = {
     tab[iced_x86::Code::Nopw as usize] = Some(nop);
     tab[iced_x86::Code::Nop_rm16 as usize] = Some(nop);
     tab[iced_x86::Code::Nop_rm32 as usize] = Some(nop);
+    // Guest execution is single-threaded and memory accesses are already
+    // serialized by the interpreter, so an x86 load fence has no additional
+    // observable effect here.
+    tab[iced_x86::Code::Lfence as usize] = Some(nop);
 
     tab[iced_x86::Code::Int3 as usize] = Some(int3);
     tab[iced_x86::Code::Ud2 as usize] = Some(ud2);
@@ -606,4 +627,43 @@ pub fn decode(instr: &Instruction) -> Option<Op> {
         imp: OP_TAB[instr.code() as usize]?,
         instr: instr.clone(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registers::Flags;
+    use iced_x86::{Decoder, DecoderOptions, Register};
+
+    #[test]
+    fn sar_rm8_imm8_decodes_and_preserves_the_sign() {
+        let bytes = [0xC0, 0xF8, 0x04]; // sar al,4
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let operation = decode(&instruction).expect("sar al,4 must be implemented");
+        let mut cpu = CPU::default();
+        cpu.regs.set8(Register::AL, 0x80);
+
+        operation.execute(&mut cpu, Mem::from_slice(&bytes));
+
+        assert_eq!(cpu.regs.get8(Register::AL), 0xF8);
+        assert!(cpu.flags.contains(Flags::SF));
+        assert!(!cpu.flags.intersects(Flags::CF | Flags::ZF | Flags::OF));
+    }
+
+    #[test]
+    fn lfence_decodes_and_preserves_cpu_state() {
+        let bytes = [0x0F, 0xAE, 0xE8];
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let instruction = decoder.decode();
+        let operation = decode(&instruction).expect("lfence must be implemented");
+        let mut cpu = CPU::default();
+        cpu.regs.set32(Register::EAX, 0x1234_5678);
+        cpu.flags.insert(Flags::CF | Flags::ZF);
+
+        operation.execute(&mut cpu, Mem::from_slice(&bytes));
+
+        assert_eq!(cpu.regs.get32(Register::EAX), 0x1234_5678);
+        assert!(cpu.flags.contains(Flags::CF | Flags::ZF));
+    }
 }
