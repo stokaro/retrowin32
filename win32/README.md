@@ -41,6 +41,14 @@ events. Hosts without an input provider return `ERROR_NOT_SUPPORTED`; the
 emulator does not invent an input queue for them. This currently covers the A
 entry point only.
 
+After taking a foreground task result, an embedding host may call
+`Machine::run_background(max_steps)` to give guest-created threads a bounded
+chance to finish. It parks the completed call's CPU while those threads run,
+then restores it for the next call. The result distinguishes idle, waiting, and
+exhausted step budgets. Host event queues and `Host::block` still control what
+to do with delayed output; this method does not invent a console queue or wait
+indefinitely.
+
 `GetKeyNameTextA` and `MapVirtualKeyA` use the U.S. English keyboard layout
 (`04090409`) observed through those Windows APIs on Windows 10. Names and
 scan-code mappings are stored as data in `keyboard_layout_en_us.rs`; no Windows
