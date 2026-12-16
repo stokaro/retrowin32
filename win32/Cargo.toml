@@ -12,6 +12,7 @@ win32-winapi = { workspace = true }
 
 builtin-advapi32 = { path = "dll/advapi32" }
 builtin-bass = { path = "dll/bass" }
+builtin-bcrypt = { path = "dll/bcrypt" }
 builtin-comctl32 = { path = "dll/comctl32" }
 builtin-ddraw = { path = "dll/ddraw" }
 builtin-dinput = { path = "dll/dinput" }

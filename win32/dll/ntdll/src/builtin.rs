@@ -79,6 +79,35 @@ mod wrappers {
             result.into()
         }
     }
+    pub unsafe fn RtlComputeCrc32(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
+        use ntdll::misc::*;
+        unsafe {
+            let mem = sys.mem().detach();
+            let partial_crc = <u32>::from_stack(mem, stack_args + 0u32);
+            let buffer = <u32>::from_stack(mem, stack_args + 4u32);
+            let length = <u32>::from_stack(mem, stack_args + 8u32);
+            let __trace_record = if trace::enabled("ntdll/misc") {
+                trace::Record::new(
+                    ntdll::misc::RtlComputeCrc32_pos,
+                    "ntdll/misc",
+                    "RtlComputeCrc32",
+                    &[
+                        ("partial_crc", &partial_crc),
+                        ("buffer", &buffer),
+                        ("length", &length),
+                    ],
+                )
+                .enter()
+            } else {
+                None
+            };
+            let result = ntdll::misc::RtlComputeCrc32(sys, partial_crc, buffer, length);
+            if let Some(mut __trace_record) = __trace_record {
+                __trace_record.exit(&result);
+            }
+            result.into()
+        }
+    }
     pub unsafe fn RtlExitUserProcess(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
         use ntdll::misc::*;
         unsafe {
@@ -103,7 +132,7 @@ mod wrappers {
         }
     }
 }
-const SHIMS: [Shim; 3usize] = [
+const SHIMS: [Shim; 4usize] = [
     Shim {
         name: "NtCurrentTeb",
         func: Handler::Sync(wrappers::NtCurrentTeb),
@@ -111,6 +140,10 @@ const SHIMS: [Shim; 3usize] = [
     Shim {
         name: "NtReadFile",
         func: Handler::Sync(wrappers::NtReadFile),
+    },
+    Shim {
+        name: "RtlComputeCrc32",
+        func: Handler::Sync(wrappers::RtlComputeCrc32),
     },
     Shim {
         name: "RtlExitUserProcess",

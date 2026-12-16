@@ -5,8 +5,9 @@
 use builtin_kernel32 as kernel32;
 use win32_system::dll::{BuiltinDLL, DLLResolution};
 
-pub const DLLS: [BuiltinDLL; 19] = [
+pub const DLLS: [BuiltinDLL; 20] = [
     builtin_advapi32::DLL,
+    builtin_bcrypt::DLL,
     builtin_bass::DLL,
     builtin_comctl32::DLL,
     builtin_ddraw::DLL,

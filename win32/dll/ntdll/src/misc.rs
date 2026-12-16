@@ -1,5 +1,6 @@
 use builtin_kernel32 as kernel32;
 pub use kernel32::file::HFILE;
+use memory::Extensions;
 use win32_system::System;
 use win32_winapi::calling_convention::ArrayOut;
 
@@ -52,4 +53,20 @@ pub fn NtCurrentTeb(sys: &dyn System) -> u32 {
 #[win32_derive::dllexport]
 pub fn RtlExitUserProcess(sys: &mut dyn System, exit_code: u32) {
     sys.exit(exit_code);
+}
+
+#[win32_derive::dllexport]
+pub fn RtlComputeCrc32(sys: &dyn System, partial_crc: u32, buffer: u32, length: u32) -> u32 {
+    if length == 0 {
+        return partial_crc;
+    }
+    let Some(end) = buffer.checked_add(length) else {
+        return 0;
+    };
+    if buffer == 0 || end > sys.mem().len() {
+        return 0;
+    }
+    let mut hasher = crc32fast::Hasher::new_with_initial(partial_crc);
+    hasher.update(sys.mem().sub32(buffer, length));
+    hasher.finalize()
 }
