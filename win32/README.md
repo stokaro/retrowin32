@@ -36,8 +36,8 @@ embedding host decides how to present the screen.
 
 `bcrypt.dll` currently provides unkeyed MD5, SHA-1, and SHA-256 through
 `BCryptOpenAlgorithmProvider`, `BCryptCreateHash`, `BCryptHashData`,
-`BCryptFinishHash`, `BCryptDestroyHash`, and `BCryptCloseAlgorithmProvider`.
-It accepts CNG-owned hash objects and non-reusable hashes. It rejects HMAC,
+`BCryptFinishHash`, `BCryptDestroyHash`, and `BCryptCloseAlgorithmProvider`. It
+accepts CNG-owned hash objects and non-reusable hashes. It rejects HMAC,
 caller-owned hash objects, reusable hashes, and other algorithms with an
 explicit unsupported status. The hash handles stay valid for destruction after
 `BCryptFinishHash`; stale handles cannot refer to newly created objects.

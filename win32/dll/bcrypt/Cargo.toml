@@ -5,8 +5,8 @@ edition = "2024"
 license.workspace = true
 
 [dependencies]
-memory = { workspace = true }
 md-5 = "0.10"
+memory = { workspace = true }
 sha1 = "0.10"
 sha2 = "0.10"
 win32-derive = { workspace = true }
