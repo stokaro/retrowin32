@@ -116,6 +116,19 @@ pub trait FromArg<'a> {
     fn from_arg(mem: Mem<'a>, arg: u32) -> Self;
 }
 
+/// A read-only guest pointer copied into aligned host storage.
+///
+/// x86 callers may place a structure at an address that is not aligned for
+/// the host. A borrowed `&T` cannot represent that address safely in Rust.
+#[derive(Debug)]
+pub struct InputPod<T: memory::Pod>(pub T);
+
+impl<'a, T: memory::Pod> FromArg<'a> for Option<InputPod<T>> {
+    fn from_arg(mem: Mem<'a>, arg: u32) -> Self {
+        (arg != 0).then(|| InputPod(mem.get_pod::<T>(arg)))
+    }
+}
+
 impl<'a, T: FromArg<'a>> FromStack<'a> for T {
     fn from_stack(mem: Mem<'a>, sp: u32) -> Self {
         T::from_arg(mem, mem.get_pod::<u32>(sp))
@@ -295,5 +308,30 @@ impl From<i32> for ABIReturn {
 impl From<()> for ABIReturn {
     fn from(_: ()) -> Self {
         0u32.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FromArg, InputPod};
+    use memory::Mem;
+
+    #[test]
+    fn input_pod_copies_a_misaligned_guest_value() {
+        let mut bytes = [0u8; 12];
+        let offset = (1..=4)
+            .find(|&offset| (bytes.as_ptr() as usize + offset) % std::mem::align_of::<u32>() != 0)
+            .unwrap();
+        bytes[offset..offset + 4].copy_from_slice(&0x1234_5678u32.to_le_bytes());
+        let memory = Mem::from_slice(&bytes);
+
+        assert_eq!(
+            Option::<InputPod<u32>>::from_arg(memory, 0).map(|value| value.0),
+            None
+        );
+        assert_eq!(
+            Option::<InputPod<u32>>::from_arg(memory, offset as u32).map(|value| value.0),
+            Some(0x1234_5678)
+        );
     }
 }

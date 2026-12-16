@@ -4,7 +4,10 @@ use crate::FILETIME;
 use bitflags::bitflags;
 use memory::{Extensions, ExtensionsMut};
 use win32_system::{System, host};
-use win32_winapi::{ERROR, Str16, WindowsPath, calling_convention::ABIReturn};
+use win32_winapi::{
+    ERROR, Str16, WindowsPath,
+    calling_convention::{ABIReturn, InputPod},
+};
 
 use super::HFILE;
 
@@ -356,9 +359,9 @@ pub fn SetFileAttributesA(
 pub fn SetFileTime(
     sys: &dyn System,
     hFile: HFILE,
-    lpCreationTime: Option<&FILETIME>,
-    lpLastAccessTime: Option<&FILETIME>,
-    lpLastWriteTime: Option<&FILETIME>,
+    lpCreationTime: Option<InputPod<FILETIME>>,
+    lpLastAccessTime: Option<InputPod<FILETIME>>,
+    lpLastWriteTime: Option<InputPod<FILETIME>>,
 ) -> bool {
     let mut state = get_state(sys);
     let file = match state.files.get_mut(hFile) {
@@ -372,20 +375,23 @@ pub fn SetFileTime(
 
     let changes = win32_system::host::FileTimeChanges {
         created: lpCreationTime
-            .filter(|time| time.to_u64() != 0)
-            .map(|time| time.to_unix_nanos()),
+            .as_ref()
+            .filter(|time| time.0.to_u64() != 0)
+            .map(|time| time.0.to_unix_nanos()),
         accessed: lpLastAccessTime
-            .filter(|time| time.to_u64() != 0)
-            .map(|time| time.to_unix_nanos()),
+            .as_ref()
+            .filter(|time| time.0.to_u64() != 0)
+            .map(|time| time.0.to_unix_nanos()),
         modified: lpLastWriteTime
-            .filter(|time| time.to_u64() != 0)
-            .map(|time| time.to_unix_nanos()),
+            .as_ref()
+            .filter(|time| time.0.to_u64() != 0)
+            .map(|time| time.0.to_unix_nanos()),
     };
     if changes == win32_system::host::FileTimeChanges::default() {
         sys.set_last_error(ERROR::SUCCESS);
         return true;
     }
-    if lpLastAccessTime.is_some_and(|time| time.to_u64() == u64::MAX) {
+    if lpLastAccessTime.is_some_and(|time| time.0.to_u64() == u64::MAX) {
         sys.set_last_error(ERROR::NOT_SUPPORTED);
         return false;
     }
