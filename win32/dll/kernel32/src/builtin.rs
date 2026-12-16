@@ -5637,9 +5637,9 @@ mod wrappers {
         unsafe {
             let mem = sys.mem().detach();
             let hFile = <HFILE>::from_stack(mem, stack_args + 0u32);
-            let lpCreationTime = <Option<&FILETIME>>::from_stack(mem, stack_args + 4u32);
-            let lpLastAccessTime = <Option<&FILETIME>>::from_stack(mem, stack_args + 8u32);
-            let lpLastWriteTime = <Option<&FILETIME>>::from_stack(mem, stack_args + 12u32);
+            let lpCreationTime = <Option<InputPod<FILETIME>>>::from_stack(mem, stack_args + 4u32);
+            let lpLastAccessTime = <Option<InputPod<FILETIME>>>::from_stack(mem, stack_args + 8u32);
+            let lpLastWriteTime = <Option<InputPod<FILETIME>>>::from_stack(mem, stack_args + 12u32);
             let __trace_record = if trace::enabled("kernel32/file/metadata") {
                 trace::Record::new(
                     kernel32::file::metadata::SetFileTime_pos,
