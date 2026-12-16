@@ -1427,19 +1427,24 @@ mod wrappers {
         unsafe {
             let mem = sys.mem().detach();
             let lParam = <i32>::from_stack(mem, stack_args + 0u32);
-            let lpString = <ArrayOut<u8>>::from_stack(mem, stack_args + 4u32);
+            let lpString = <u32>::from_stack(mem, stack_args + 4u32);
+            let cchSize = <i32>::from_stack(mem, stack_args + 8u32);
             let __trace_record = if trace::enabled("user32/keyboard") {
                 trace::Record::new(
                     user32::keyboard::GetKeyNameTextA_pos,
                     "user32/keyboard",
                     "GetKeyNameTextA",
-                    &[("lParam", &lParam), ("lpString", &lpString)],
+                    &[
+                        ("lParam", &lParam),
+                        ("lpString", &lpString),
+                        ("cchSize", &cchSize),
+                    ],
                 )
                 .enter()
             } else {
                 None
             };
-            let result = user32::keyboard::GetKeyNameTextA(sys, lParam, lpString);
+            let result = user32::keyboard::GetKeyNameTextA(sys, lParam, lpString, cchSize);
             if let Some(mut __trace_record) = __trace_record {
                 __trace_record.exit(&result);
             }
