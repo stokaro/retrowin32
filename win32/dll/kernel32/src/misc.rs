@@ -72,15 +72,40 @@ pub enum ProcessorFeature {
 
 #[win32_derive::dllexport]
 pub fn IsProcessorFeaturePresent(sys: &dyn System, feature: Result<ProcessorFeature, u32>) -> bool {
-    match feature.unwrap() {
-        ProcessorFeature::FLOATING_POINT_PRECISION_ERRATA => {
+    is_processor_feature_present(feature)
+}
+
+fn is_processor_feature_present(feature: Result<ProcessorFeature, u32>) -> bool {
+    match feature {
+        Ok(ProcessorFeature::FLOATING_POINT_PRECISION_ERRATA) => {
             // We don't emulate floating point errors.
             false
         }
-        feature => {
+        Ok(feature) => {
             log::warn!("IsProcessorFeaturePresent({feature:?}) unhandled, returning false");
             false
         }
+        Err(feature) => {
+            log::warn!("IsProcessorFeaturePresent({feature}) unknown, returning false");
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ProcessorFeature, is_processor_feature_present};
+
+    #[test]
+    fn unknown_processor_feature_returns_false() {
+        // A guest may request a feature newer than this enum knows about.
+        assert!(!is_processor_feature_present(ProcessorFeature::try_from(
+            64
+        )));
+        assert!(!is_processor_feature_present(Err(u32::MAX)));
+        assert!(!is_processor_feature_present(Ok(
+            ProcessorFeature::FLOATING_POINT_PRECISION_ERRATA
+        )));
     }
 }
 
