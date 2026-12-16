@@ -125,7 +125,9 @@ pub fn create_thread(sys: &mut dyn System, stack_size: u32) -> NewThread {
     let thread = Rc::new(Thread {
         handle: HTHREAD::from_raw(handle.to_raw()),
         teb,
-        terminated: Event::new(None, false, false),
+        // A thread handle remains signaled after the thread exits, even when
+        // multiple waiters observe it.
+        terminated: Event::new(None, true, false),
     });
     state
         .objects

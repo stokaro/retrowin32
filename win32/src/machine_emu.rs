@@ -1063,6 +1063,21 @@ impl MachineX<Emulator> {
             panic!("ExitThread called on main thread");
         }
 
+        let handle = kernel32::current_thread(self).to_raw();
+        let terminated = {
+            let state = kernel32::get_state(self);
+            match state.objects.get_raw(handle) {
+                Some(kernel32::KernelObject::Thread(thread)) => Some(thread.terminated.clone()),
+                _ => None,
+            }
+        };
+        if let Some(terminated) = terminated {
+            terminated.signal();
+            // A guest waiting on this handle must run again to observe the
+            // signal. No host wakeup is involved for emulator-owned threads.
+            self.unblock_all();
+        }
+
         log::warn!(
             "thread on cpu {id} exiting with code {code}",
             code = status,
@@ -1272,6 +1287,43 @@ mod tests {
         };
 
         assert_eq!(limits.validate().unwrap(), limits);
+    }
+
+    #[test]
+    fn exiting_guest_thread_signals_its_waitable_handle() {
+        let mut machine = Machine::with_limits(
+            Box::new(NoHost::default()),
+            MachineLimits {
+                memory_bytes: 64 << 20,
+                ..MachineLimits::default()
+            },
+        )
+        .unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        machine.emu.x86.new_cpu();
+        machine.new_thread_impl(false, 1 << 20, 0, &[]);
+        let worker = machine.new_thread_impl(true, 1 << 20, 0, &[]);
+        machine.emu.x86.cur_cpu = 1;
+
+        let event = {
+            let state = kernel32::get_state(&machine);
+            let Some(kernel32::KernelObject::Thread(thread)) = state.objects.get_raw(worker) else {
+                panic!("worker handle must reference a thread");
+            };
+            thread.terminated.clone()
+        };
+        assert!(event.manual_reset);
+        assert!(!*event.signaled.lock().unwrap());
+
+        machine.emu.x86.cpus[0].state = x86::CPUState::Blocked(None);
+
+        machine.exit_thread(37);
+        assert!(*event.signaled.lock().unwrap());
+        assert!(matches!(machine.emu.x86.cpu().state, x86::CPUState::Free));
+        assert!(matches!(
+            machine.emu.x86.cpus[0].state,
+            x86::CPUState::Running
+        ));
     }
 
     #[test]
