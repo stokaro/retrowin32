@@ -49,6 +49,13 @@ exhausted step budgets. Host event queues and `Host::block` still control what
 to do with delayed output; this method does not invent a console queue or wait
 indefinitely.
 
+`InitOnceExecuteOnce` runs the guest callback synchronously and records a
+successful context in the guest `INIT_ONCE` block. Concurrent callers wait for
+the first callback; a failed callback leaves the block available for retry. The
+host state only retains entries while callbacks are running, so resetting a
+guest block to zero permits a new initialization. The other `INIT_ONCE` entry
+points remain partial and are not coordinated with this call.
+
 `GetKeyNameTextA` and `MapVirtualKeyA` use the U.S. English keyboard layout
 (`04090409`) observed through those Windows APIs on Windows 10. Names and
 scan-code mappings are stored as data in `keyboard_layout_en_us.rs`; no Windows

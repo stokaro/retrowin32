@@ -3833,6 +3833,47 @@ mod wrappers {
             result.into()
         }
     }
+    pub unsafe fn InitOnceExecuteOnce(
+        sys: &mut dyn System,
+        stack_args: u32,
+    ) -> ::std::pin::Pin<Box<dyn ::std::future::Future<Output = ABIReturn> + '_>> {
+        use kernel32::sync::once::*;
+        unsafe {
+            let mem = sys.mem().detach();
+            let lpInitOnce = <u32>::from_stack(mem, stack_args + 0u32);
+            let InitFn = <u32>::from_stack(mem, stack_args + 4u32);
+            let Parameter = <u32>::from_stack(mem, stack_args + 8u32);
+            let Context = <u32>::from_stack(mem, stack_args + 12u32);
+            let __trace_record = if trace::enabled("kernel32/sync/once") {
+                trace::Record::new(
+                    kernel32::sync::once::InitOnceExecuteOnce_pos,
+                    "kernel32/sync/once",
+                    "InitOnceExecuteOnce",
+                    &[
+                        ("lpInitOnce", &lpInitOnce),
+                        ("InitFn", &InitFn),
+                        ("Parameter", &Parameter),
+                        ("Context", &Context),
+                    ],
+                )
+                .enter()
+            } else {
+                None
+            };
+            let sys = sys as *mut dyn System;
+            Box::pin(async move {
+                let sys = &mut *sys;
+                let result = kernel32::sync::once::InitOnceExecuteOnce(
+                    sys, lpInitOnce, InitFn, Parameter, Context,
+                )
+                .await;
+                if let Some(mut __trace_record) = __trace_record {
+                    __trace_record.exit(&result);
+                }
+                result.into()
+            })
+        }
+    }
     pub unsafe fn InitializeCriticalSection(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
         use kernel32::sync::critical_section::*;
         unsafe {
@@ -7198,7 +7239,7 @@ mod wrappers {
         }
     }
 }
-const SHIMS: [Shim; 259usize] = [
+const SHIMS: [Shim; 260usize] = [
     Shim {
         name: "AcquireSRWLockExclusive",
         func: Handler::Sync(wrappers::AcquireSRWLockExclusive),
@@ -7754,6 +7795,10 @@ const SHIMS: [Shim; 259usize] = [
     Shim {
         name: "InitOnceComplete",
         func: Handler::Sync(wrappers::InitOnceComplete),
+    },
+    Shim {
+        name: "InitOnceExecuteOnce",
+        func: Handler::Async(wrappers::InitOnceExecuteOnce),
     },
     Shim {
         name: "InitializeCriticalSection",
