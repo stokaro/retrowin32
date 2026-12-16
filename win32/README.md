@@ -41,6 +41,21 @@ events. Hosts without an input provider return `ERROR_NOT_SUPPORTED`; the
 emulator does not invent an input queue for them. This currently covers the A
 entry point only.
 
+`ReadConsoleInputA` validates the standard input handle, output pointer, and
+1–1024 record guest buffer before calling `Host::read_console_input_a`. The host
+supplies up to the requested number of 20-byte records, waiting for at least one
+or returning an error. On a valid failed read, the output count is zero. The
+default host rejects the operation. As with the write call, the wide-character
+entry point and input queue policy are left to the host.
+
+An embedding host may allocate and populate a guest memory mapping, then call
+`Machine::set_program_image_base` after `prepare_process` and before loading
+DLLs. `GetModuleHandleA(NULL)` and the guest PEB then expose that mapping as the
+process executable. The API checks that the base is mapped but does not parse
+the bytes or provide a program image. This lets a host model an executable's
+header and imports without making the emulator depend on a particular
+executable.
+
 After taking a foreground task result, an embedding host may call
 `Machine::run_background(max_steps)` to give guest-created threads a bounded
 chance to finish. It parks the completed call's CPU while those threads run,

@@ -284,16 +284,54 @@ pub fn SetConsoleMode(
 #[win32_derive::dllexport]
 pub fn ReadConsoleInputA(
     sys: &dyn System,
-    _hConsoleInput: HANDLE<()>,
-    _lpBuffer: u32, // [INPUT_RECORD]
-    _nLength: u32,
-    lpNumberOfEventsRead: Option<&mut u32>,
+    hConsoleInput: HANDLE<()>,
+    lpBuffer: u32, // [INPUT_RECORD]
+    nLength: u32,
+    lpNumberOfEventsRead: u32,
 ) -> bool {
-    if let Some(read) = lpNumberOfEventsRead {
-        *read = 0;
+    if hConsoleInput.to_raw() != STDIN_HFILE.to_raw() {
+        sys.set_last_error(ERROR::INVALID_HANDLE);
+        return false;
     }
-    sys.set_last_error(ERROR::NOT_SUPPORTED);
-    false
+    let mem = sys.mem();
+    let Some(byte_len) = nLength.checked_mul(INPUT_RECORD_SIZE) else {
+        sys.set_last_error(ERROR::INVALID_PARAMETER);
+        return false;
+    };
+    let Some(end) = lpBuffer.checked_add(byte_len) else {
+        sys.set_last_error(ERROR::INVALID_PARAMETER);
+        return false;
+    };
+    if nLength == 0
+        || nLength > MAX_INPUT_RECORDS_PER_CALL
+        || lpBuffer == 0
+        || lpNumberOfEventsRead == 0
+        || end > mem.len()
+        || mem.is_oob::<u32>(lpNumberOfEventsRead)
+    {
+        sys.set_last_error(ERROR::INVALID_PARAMETER);
+        return false;
+    }
+    mem.put_pod(lpNumberOfEventsRead, 0u32);
+    match sys.host().read_console_input_a(nLength) {
+        Ok(records) if !records.is_empty() && records.len() <= nLength as usize => {
+            for (index, record) in records.iter().enumerate() {
+                let offset = lpBuffer + index as u32 * INPUT_RECORD_SIZE;
+                mem.sub32_mut(offset, INPUT_RECORD_SIZE)
+                    .copy_from_slice(record);
+            }
+            mem.put_pod(lpNumberOfEventsRead, records.len() as u32);
+            true
+        }
+        Ok(_) => {
+            sys.set_last_error(ERROR::INVALID_PARAMETER);
+            false
+        }
+        Err(error) => {
+            sys.set_last_error(error);
+            false
+        }
+    }
 }
 
 #[win32_derive::dllexport]
