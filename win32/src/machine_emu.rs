@@ -2372,6 +2372,89 @@ mod tests {
     }
 
     #[test]
+    fn init_once_execute_once_retries_failure_then_reuses_context() {
+        let mut machine = Machine::with_limits(
+            Box::new(NoHost::default()),
+            MachineLimits {
+                memory_bytes: 64 << 20,
+                ..MachineLimits::default()
+            },
+        )
+        .unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        machine.start_load_dll("kernel32.dll".into()).unwrap();
+        run_bounded(&mut machine);
+        assert_ne!(machine.take_task_result().unwrap().unwrap(), 0);
+        let export = machine
+            .export_address("kernel32.dll", "InitOnceExecuteOnce")
+            .unwrap();
+        let once = machine.allocate_guest_bytes(&[0; 4]).unwrap();
+        let context = machine.allocate_guest_bytes(&[0; 4]).unwrap();
+        let counter = machine.allocate_guest_bytes(&[0; 4]).unwrap();
+
+        let callback = |machine: &Machine, success: bool| {
+            let code = vec![
+                0x8B,
+                0x4C,
+                0x24,
+                0x08, // mov ecx, [esp+8] (parameter)
+                0xFF,
+                0x01, // inc dword ptr [ecx]
+                0x8B,
+                0x54,
+                0x24,
+                0x0C, // mov edx, [esp+12] (context)
+                0xC7,
+                0x02,
+                0x00,
+                0x00,
+                0x02,
+                0x00, // mov [edx], 0x20000
+                0xB8,
+                u8::from(success),
+                0,
+                0,
+                0, // mov eax, success
+                0xC2,
+                0x0C,
+                0x00, // ret 12
+            ];
+            machine.allocate_guest_bytes(&code).unwrap()
+        };
+        let failure = callback(&machine, false);
+        let success = callback(&machine, true);
+        let call = |machine: &mut Machine, callback: u32| {
+            let mut code = Vec::new();
+            for value in [context, counter, callback, once] {
+                code.push(0x68); // push imm32
+                code.extend_from_slice(&value.to_le_bytes());
+            }
+            code.push(0xB8); // mov eax, InitOnceExecuteOnce
+            code.extend_from_slice(&export.to_le_bytes());
+            code.extend_from_slice(&[0xFF, 0xD0, 0xC3]); // call eax; ret
+            let entry = machine.allocate_guest_bytes(&code).unwrap();
+            machine.start_guest_call(entry, vec![]).unwrap();
+            run_bounded(machine);
+            machine.take_task_result().unwrap().unwrap()
+        };
+
+        assert_eq!(call(&mut machine, failure), 0);
+        assert_eq!(machine.memory.mem().get_pod::<u32>(once), 0);
+        assert_eq!(machine.memory.mem().get_pod::<u32>(counter), 1);
+        machine.memory.mem().put_pod::<u32>(context, 0);
+        assert_eq!(call(&mut machine, success), 1);
+        assert_eq!(machine.memory.mem().get_pod::<u32>(once), 0x20002);
+        assert_eq!(machine.memory.mem().get_pod::<u32>(counter), 2);
+        machine.memory.mem().put_pod::<u32>(context, 0);
+        assert_eq!(call(&mut machine, success), 1);
+        assert_eq!(machine.memory.mem().get_pod::<u32>(context), 0x20000);
+        assert_eq!(machine.memory.mem().get_pod::<u32>(counter), 2);
+        machine.memory.mem().put_pod::<u32>(once, 0);
+        assert_eq!(call(&mut machine, success), 1);
+        assert_eq!(machine.memory.mem().get_pod::<u32>(counter), 3);
+    }
+
+    #[test]
     fn fiber_local_slots_are_bounded_and_reuse_starts_empty() {
         use builtin_kernel32::thread::{
             FlsAlloc, FlsFree, FlsGetValue, FlsSetValue, TlsAlloc, TlsGetValue, TlsSetValue,
