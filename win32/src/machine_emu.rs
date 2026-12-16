@@ -266,6 +266,7 @@ pub struct Emulator {
     allowed_shims: Option<HashSet<String>>,
     task_running: bool,
     task_result: Option<Result<u32, String>>,
+    completed_task_cpu: Option<usize>,
 }
 
 pub type Machine = MachineX<Emulator>;
@@ -281,6 +282,23 @@ pub struct GuestRegisters {
     pub esp: u32,
     pub ebp: u32,
     pub eip: u32,
+}
+
+/// Why a bounded pass over threads created by the guest stopped.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BackgroundRunState {
+    /// No guest thread other than the completed foreground call can run.
+    Idle,
+    /// A guest thread is waiting for its host or a later guest event.
+    Waiting,
+    /// The caller's step budget was used while work remained.
+    BudgetExhausted,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BackgroundRun {
+    pub steps: usize,
+    pub state: BackgroundRunState,
 }
 
 impl MachineX<Emulator> {
@@ -311,6 +329,7 @@ impl MachineX<Emulator> {
                 allowed_shims: None,
                 task_running: false,
                 task_result: None,
+                completed_task_cpu: None,
             },
             memory,
             host,
@@ -614,6 +633,64 @@ impl MachineX<Emulator> {
         Some(result)
     }
 
+    /// Run guest-created threads after a foreground task has returned.
+    ///
+    /// The completed call's CPU has no pending async continuation. Temporarily
+    /// park it so the scheduler cannot execute its return sentinel as code.
+    /// The CPU is restored before the next foreground task. Callers must bound
+    /// each pass and may inspect host events between passes.
+    pub fn run_background(&mut self, max_steps: usize) -> Result<BackgroundRun, String> {
+        if self.emu.task_running || self.emu.task_result.is_some() {
+            return Err("finish and take the foreground task result first".into());
+        }
+        if !self.emu.status.is_running() {
+            return Err(format!("machine is not running: {:?}", self.emu.status));
+        }
+        let foreground = self
+            .emu
+            .completed_task_cpu
+            .ok_or_else(|| "no completed foreground task".to_string())?;
+        let Some(cpu) = self.emu.x86.cpus.get_mut(foreground) else {
+            return Err("completed foreground CPU is missing".into());
+        };
+        let old_state = std::mem::replace(&mut cpu.state, x86::CPUState::Free);
+        let mut steps = 0;
+        let mut state = BackgroundRunState::BudgetExhausted;
+        while steps < max_steps {
+            if !self
+                .emu
+                .x86
+                .cpus
+                .iter()
+                .enumerate()
+                .any(|(index, cpu)| index != foreground && cpu.state != x86::CPUState::Free)
+            {
+                state = BackgroundRunState::Idle;
+                break;
+            }
+            let running = self.run();
+            steps += 1;
+            if !running {
+                if matches!(self.emu.status, Status::Blocked) {
+                    state = BackgroundRunState::Waiting;
+                }
+                break;
+            }
+        }
+        self.emu.x86.cpus[foreground].state = old_state;
+        self.emu.x86.cur_cpu = foreground;
+        if matches!(self.emu.status, Status::Blocked) {
+            self.emu.status = Status::Running;
+        }
+        if !self.emu.status.is_running() {
+            return Err(format!(
+                "background guest execution stopped: {:?}",
+                self.emu.status
+            ));
+        }
+        Ok(BackgroundRun { steps, state })
+    }
+
     pub fn allocate_guest_bytes(&self, bytes: &[u8]) -> Result<u32, GuestMemoryError> {
         let size = u32::try_from(bytes.len()).map_err(|_| GuestMemoryError::AddressOverflow)?;
         let address = self.memory.alloc(size.max(1));
@@ -706,6 +783,7 @@ impl MachineX<Emulator> {
     fn finish_task(&mut self, result: Result<u32, String>) {
         self.emu.task_running = false;
         self.emu.task_result = Some(result);
+        self.emu.completed_task_cpu = Some(self.emu.x86.cur_cpu);
         self.emu.status = Status::Blocked;
     }
 
@@ -1127,6 +1205,7 @@ mod tests {
         module_extensions: Vec<String>,
         module_fixture: bool,
         console_input: Option<Rc<std::cell::RefCell<Vec<[u8; 20]>>>>,
+        block_result: Option<bool>,
     }
 
     struct TestFile(std::io::Cursor<Vec<u8>>);
@@ -1244,7 +1323,7 @@ mod tests {
         }
 
         fn block(&self, _wait: Option<u32>) -> bool {
-            unreachable!()
+            self.block_result.expect("unexpected host block in test")
         }
 
         fn stdout(&self, _buf: &[u8]) {
@@ -2224,6 +2303,72 @@ mod tests {
         );
         assert_eq!(machine.emu.x86.cpu().regs.get32(Register::ESP), initial_esp);
         assert_eq!(machine.host_call_count(), 1);
+    }
+
+    #[test]
+    fn background_pass_parks_completed_call_and_restores_it_for_next_call() {
+        let mut machine = Machine::with_limits(
+            Box::new(NoHost {
+                block_result: Some(false),
+                ..NoHost::default()
+            }),
+            MachineLimits {
+                memory_bytes: 64 << 20,
+                instructions: Some(100),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        let foreground = machine
+            .allocate_guest_bytes(&[0xB8, 42, 0, 0, 0, 0xC3])
+            .unwrap();
+        machine.emu.x86.new_cpu();
+        machine.new_thread_impl(false, 1 << 20, 0, &[]);
+        machine.start_guest_call(foreground, vec![]).unwrap();
+        run_bounded(&mut machine);
+        assert!(machine.run_background(1).is_err());
+        assert_eq!(machine.take_task_result().unwrap().unwrap(), 42);
+
+        let marker = machine.allocate_guest_bytes(&[0; 4]).unwrap();
+        let mut worker = vec![0xC7, 0x05];
+        worker.extend_from_slice(&marker.to_le_bytes());
+        worker.extend_from_slice(&0xA1B2_C3D4u32.to_le_bytes());
+        worker.extend_from_slice(&[0xEB, 0xFE]);
+        let worker = machine.allocate_guest_bytes(&worker).unwrap();
+        machine.emu.x86.new_cpu().regs.eip = worker;
+
+        assert_eq!(
+            machine.run_background(1).unwrap(),
+            BackgroundRun {
+                steps: 1,
+                state: BackgroundRunState::BudgetExhausted,
+            }
+        );
+        assert_eq!(machine.memory.mem().get_pod::<u32>(marker), 0xA1B2_C3D4);
+        assert_eq!(machine.emu.x86.cur_cpu, 0);
+        assert_eq!(machine.emu.x86.cpus[0].regs.eip, 0xFFFF_FFF0);
+
+        machine.emu.x86.cpus[1].state = x86::CPUState::Blocked(Some(64));
+        assert_eq!(
+            machine.run_background(10).unwrap(),
+            BackgroundRun {
+                steps: 1,
+                state: BackgroundRunState::Waiting,
+            }
+        );
+        assert!(machine.emu.status.is_running());
+        machine.emu.x86.cpus[1].state = x86::CPUState::Free;
+        assert_eq!(
+            machine.run_background(10).unwrap(),
+            BackgroundRun {
+                steps: 0,
+                state: BackgroundRunState::Idle,
+            }
+        );
+        machine.start_guest_call(foreground, vec![]).unwrap();
+        run_bounded(&mut machine);
+        assert_eq!(machine.take_task_result().unwrap().unwrap(), 42);
     }
 
     #[test]
