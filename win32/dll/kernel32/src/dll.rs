@@ -155,7 +155,10 @@ impl<'a> calling_convention::FromStack<'a> for GetProcAddressArg<'a> {
 #[win32_derive::dllexport]
 pub fn GetProcAddress(sys: &dyn System, hModule: HMODULE, lpProcName: GetProcAddressArg) -> u32 {
     let mut state = get_state(sys);
-    let module = state.modules.get_mut(&hModule).unwrap();
+    let Some(module) = state.modules.get_mut(&hModule) else {
+        sys.set_last_error(ERROR::INVALID_HANDLE);
+        return 0;
+    };
     let Some(addr) = module.exports.resolve(&lpProcName.0) else {
         log::warn!("GetProcAddress({:?}, {:?}) failed", module.name, lpProcName);
         return 0; // fail

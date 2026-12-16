@@ -1465,6 +1465,36 @@ mod tests {
     }
 
     #[test]
+    fn get_proc_address_rejects_unloaded_module_handles() {
+        let mut machine =
+            Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        let get_proc_address = kernel32::DLL
+            .shims
+            .iter()
+            .find(|shim| shim.name == "GetProcAddress")
+            .unwrap();
+        machine.emu.shims.register(0x2_0000, Ok(get_proc_address));
+        machine
+            .memory
+            .mem()
+            .sub32_mut(0x2_2000, 7)
+            .copy_from_slice(b"GetACP\0");
+
+        for handle in [0, 0xdead_beef] {
+            machine.memory.mem().put_pod::<u32>(0x1_0008, handle);
+            machine.memory.mem().put_pod::<u32>(0x1_000c, 0x2_2000);
+            prime_syscall(&mut machine, 0x2_0000);
+            assert!(machine.run());
+            assert_eq!(machine.emu.x86.cpu().regs.get32(Register::EAX), 0);
+            assert_eq!(
+                kernel32::teb_mut(&machine).LastErrorValue,
+                win32_winapi::ERROR::INVALID_HANDLE as u32
+            );
+        }
+    }
+
+    #[test]
     fn set_file_pointer_accepts_an_unaligned_high_distance_pointer() {
         let mut machine =
             Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();
