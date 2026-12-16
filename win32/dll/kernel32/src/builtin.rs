@@ -6564,6 +6564,43 @@ mod wrappers {
             result.into()
         }
     }
+    pub unsafe fn WriteConsoleInputA(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
+        use kernel32::console::*;
+        unsafe {
+            let mem = sys.mem().detach();
+            let hConsoleInput = <HANDLE<()>>::from_stack(mem, stack_args + 0u32);
+            let lpBuffer = <u32>::from_stack(mem, stack_args + 4u32);
+            let nLength = <u32>::from_stack(mem, stack_args + 8u32);
+            let lpNumberOfEventsWritten = <u32>::from_stack(mem, stack_args + 12u32);
+            let __trace_record = if trace::enabled("kernel32/console") {
+                trace::Record::new(
+                    kernel32::console::WriteConsoleInputA_pos,
+                    "kernel32/console",
+                    "WriteConsoleInputA",
+                    &[
+                        ("hConsoleInput", &hConsoleInput),
+                        ("lpBuffer", &lpBuffer),
+                        ("nLength", &nLength),
+                        ("lpNumberOfEventsWritten", &lpNumberOfEventsWritten),
+                    ],
+                )
+                .enter()
+            } else {
+                None
+            };
+            let result = kernel32::console::WriteConsoleInputA(
+                sys,
+                hConsoleInput,
+                lpBuffer,
+                nLength,
+                lpNumberOfEventsWritten,
+            );
+            if let Some(mut __trace_record) = __trace_record {
+                __trace_record.exit(&result);
+            }
+            result.into()
+        }
+    }
     pub unsafe fn WriteConsoleOutputA(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
         use kernel32::console::*;
         unsafe {
@@ -7161,7 +7198,7 @@ mod wrappers {
         }
     }
 }
-const SHIMS: [Shim; 258usize] = [
+const SHIMS: [Shim; 259usize] = [
     Shim {
         name: "AcquireSRWLockExclusive",
         func: Handler::Sync(wrappers::AcquireSRWLockExclusive),
@@ -8109,6 +8146,10 @@ const SHIMS: [Shim; 258usize] = [
     Shim {
         name: "WriteConsoleA",
         func: Handler::Sync(wrappers::WriteConsoleA),
+    },
+    Shim {
+        name: "WriteConsoleInputA",
+        func: Handler::Sync(wrappers::WriteConsoleInputA),
     },
     Shim {
         name: "WriteConsoleOutputA",
