@@ -96,12 +96,45 @@ mod tests {
         assert_eq!(second.ops.len(), 1);
         assert_eq!(second.len, 1);
     }
+
+    #[test]
+    fn cached_block_is_redecoded_after_guest_changes_its_entry() {
+        let mut bytes = vec![0; 0x1004];
+        bytes[0x1000..].copy_from_slice(&[0xeb, 0x01, 0x90, 0xc3]);
+        let mut cache = InstrCache::default();
+
+        let first = cache.get_block(Mem::from_slice(&bytes), 0x1000);
+        assert_eq!(first.len, 2);
+        assert_eq!(first.ops.len(), 1);
+
+        // A packer can replace its entry jump after the first invocation.
+        bytes[0x1000..0x1002].copy_from_slice(&[0x90, 0x90]);
+        let second = cache.get_block(Mem::from_slice(&bytes), 0x1000);
+        assert_eq!(second.len, 4);
+        assert_eq!(second.ops.len(), 4);
+    }
+
+    #[test]
+    fn cached_block_is_redecoded_after_guest_changes_a_later_instruction() {
+        let mut bytes = vec![0; 0x1003];
+        bytes[0x1000..].copy_from_slice(&[0x90, 0x90, 0xc3]);
+        let mut cache = InstrCache::default();
+        assert_eq!(cache.get_block(Mem::from_slice(&bytes), 0x1000).len, 3);
+
+        bytes[0x1001] = 0xc3;
+        let updated = cache.get_block(Mem::from_slice(&bytes), 0x1000);
+        assert_eq!(updated.len, 2);
+        assert_eq!(updated.ops.len(), 2);
+    }
 }
 
 #[derive(Default)]
 struct CacheLine {
     ip: u32,
     block: BasicBlock,
+    /// Original guest bytes for this decoded block. Guest writes bypass this
+    /// cache, so validate the bytes before reusing a block.
+    bytes: Vec<u8>,
 }
 
 /// Cache of decoded instructions as basic blocks.
@@ -162,14 +195,21 @@ impl InstrCache {
         //     );
         // }
         let index = ip as usize % self.lines.len();
-        self.lines[index] = CacheLine { ip, block };
+        let bytes = mem.slice(ip..ip + block.len).to_vec();
+        self.lines[index] = CacheLine { ip, block, bytes };
         &self.lines[index].block
     }
 
     /// Gets basic block starting at a given ip.
     pub fn get_block<'a>(&'a mut self, mem: Mem, ip: u32) -> &'a BasicBlock {
         let index = ip as usize % self.lines.len();
-        if self.lines[index].ip == ip {
+        let line = &self.lines[index];
+        if line.ip == ip
+            && ip
+                .checked_add(line.block.len)
+                .is_some_and(|end| end <= mem.len())
+            && mem.slice(ip..ip + line.block.len) == line.bytes
+        {
             self.hit += 1;
             return &self.lines[index].block;
         } else {
