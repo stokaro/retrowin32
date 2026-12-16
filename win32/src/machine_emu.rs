@@ -1307,6 +1307,31 @@ mod tests {
     }
 
     #[test]
+    fn instruction_limit_stops_long_zero_filled_code_between_blocks() {
+        let limits = MachineLimits {
+            memory_bytes: MIN_GUEST_MEMORY_BYTES,
+            instructions: Some(300),
+            host_calls: None,
+            bulk_memory_bytes: None,
+        };
+        let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
+        let cpu = machine.emu.x86.new_cpu();
+        cpu.regs.eip = 0x1_0000;
+        cpu.regs.set32(Register::EAX, 0x1_0000);
+
+        assert!(machine.run());
+        assert_eq!(machine.instruction_count(), 256);
+        assert!(!machine.run());
+        assert_eq!(machine.instruction_count(), 512);
+        assert_eq!(
+            machine.emu.status,
+            Status::Error {
+                message: "guest instruction limit reached at 512".into()
+            }
+        );
+    }
+
+    #[test]
     fn bulk_memory_limit_stops_rep_before_the_next_byte() {
         let limits = MachineLimits {
             memory_bytes: MIN_GUEST_MEMORY_BYTES,

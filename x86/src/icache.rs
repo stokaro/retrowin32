@@ -15,6 +15,10 @@ use memory::Mem;
 use crate::ops::Op;
 
 const CACHE_LINES: usize = 2 << 10;
+// Return to the machine loop regularly even when guest memory contains a long
+// straight-line sequence (including zero-filled memory). This bounds decoding
+// work and lets the machine's instruction budget take effect between blocks.
+const MAX_BLOCK_OPS: usize = 256;
 
 #[derive(Default)]
 pub struct BasicBlock {
@@ -61,11 +65,36 @@ impl BasicBlock {
             });
             ops.push(op);
             len += instr.len() as u32;
-            if instr.flow_control() != iced_x86::FlowControl::Next || single_step {
+            if instr.flow_control() != iced_x86::FlowControl::Next
+                || single_step
+                || ops.len() >= MAX_BLOCK_OPS
+            {
                 break;
             }
         }
         Some(BasicBlock { ops, len })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_straight_line_code_is_split_into_bounded_blocks() {
+        let mut bytes = vec![0; 0x2000];
+        // 00 00 is a two-byte ADD instruction. The next block starts with RET.
+        bytes[0x1200] = 0xc3;
+        let memory = Mem::from_slice(&bytes);
+        let mut cache = InstrCache::default();
+
+        let first = cache.get_block(memory, 0x1000);
+        assert_eq!(first.ops.len(), MAX_BLOCK_OPS);
+        assert_eq!(first.len, 0x200);
+
+        let second = cache.get_block(memory, 0x1200);
+        assert_eq!(second.ops.len(), 1);
+        assert_eq!(second.len, 1);
     }
 }
 
