@@ -1064,10 +1064,18 @@ impl MachineX<Emulator> {
         }
 
         let handle = kernel32::current_thread(self).to_raw();
-        if let Some(kernel32::KernelObject::Thread(thread)) =
-            kernel32::get_state(self).objects.get_raw(handle)
-        {
-            thread.terminated.signal();
+        let terminated = {
+            let state = kernel32::get_state(self);
+            match state.objects.get_raw(handle) {
+                Some(kernel32::KernelObject::Thread(thread)) => Some(thread.terminated.clone()),
+                _ => None,
+            }
+        };
+        if let Some(terminated) = terminated {
+            terminated.signal();
+            // A guest waiting on this handle must run again to observe the
+            // signal. No host wakeup is involved for emulator-owned threads.
+            self.unblock_all();
         }
 
         log::warn!(
@@ -1307,9 +1315,15 @@ mod tests {
         assert!(event.manual_reset);
         assert!(!*event.signaled.lock().unwrap());
 
+        machine.emu.x86.cpus[0].state = x86::CPUState::Blocked(None);
+
         machine.exit_thread(37);
         assert!(*event.signaled.lock().unwrap());
         assert!(matches!(machine.emu.x86.cpu().state, x86::CPUState::Free));
+        assert!(matches!(
+            machine.emu.x86.cpus[0].state,
+            x86::CPUState::Running
+        ));
     }
 
     #[test]
