@@ -1125,6 +1125,7 @@ mod tests {
     struct NoHost {
         module_extensions: Vec<String>,
         module_fixture: bool,
+        console_input: Option<Rc<std::cell::RefCell<Vec<[u8; 20]>>>>,
     }
 
     struct TestFile(std::io::Cursor<Vec<u8>>);
@@ -1213,6 +1214,14 @@ mod tests {
     }
 
     impl host::Host for NoHost {
+        fn write_console_input(&self, records: &[[u8; 20]]) -> Result<u32, host::ERROR> {
+            let Some(queue) = &self.console_input else {
+                return Err(host::ERROR::NOT_SUPPORTED);
+            };
+            queue.borrow_mut().extend_from_slice(records);
+            Ok(records.len() as u32)
+        }
+
         fn module_extensions(&self) -> &[String] {
             &self.module_extensions
         }
@@ -1990,6 +1999,80 @@ mod tests {
             assert_eq!(machine.emu.x86.cpu().regs.get32(Register::EAX), 0);
             assert_eq!(machine.memory.mem().get_pod::<u32>(0x2_3000), 0);
         }
+        let shim = kernel32::DLL
+            .shims
+            .iter()
+            .find(|shim| shim.name == "WriteConsoleInputA")
+            .unwrap();
+        machine.emu.shims.register(0x2_4000, Ok(shim));
+        {
+            let mem = machine.memory.mem();
+            mem.sub32_mut(0x2_2000, 20).fill(0);
+            mem.put_pod::<u32>(0x2_3000, 0xA5A5_A5A5);
+            for (index, value) in [0xF11E_0100, 0x2_2000, 1, 0x2_3000].into_iter().enumerate() {
+                mem.put_pod::<u32>(0x1_0008 + index as u32 * 4, value);
+            }
+        }
+        prime_syscall(&mut machine, 0x2_4000);
+        assert!(machine.run());
+        assert_eq!(machine.emu.x86.cpu().regs.get32(Register::EAX), 0);
+        assert_eq!(machine.memory.mem().get_pod::<u32>(0x2_3000), 0xA5A5_A5A5);
+    }
+
+    #[test]
+    fn write_console_input_a_checks_guest_records_before_host_delivery() {
+        let queue = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let host = NoHost {
+            console_input: Some(queue.clone()),
+            ..NoHost::default()
+        };
+        let mut machine = Machine::with_limits(Box::new(host), MachineLimits::default()).unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        let shim = kernel32::DLL
+            .shims
+            .iter()
+            .find(|shim| shim.name == "WriteConsoleInputA")
+            .unwrap();
+        machine.emu.shims.register(0x2_0000, Ok(shim));
+        let buffer = 0x2_2000;
+        let written = 0x2_3000;
+        let first = [
+            1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0x08, 0, 0x0e, 0, 0x08, 0, 0, 0, 0, 0,
+        ];
+        let second = [
+            1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0x08, 0, 0x0e, 0, 0x08, 0, 0, 0, 0, 0,
+        ];
+        let call = |machine: &mut Machine, handle, buffer, length, written| {
+            let mem = machine.memory.mem();
+            for (index, value) in [handle, buffer, length, written].into_iter().enumerate() {
+                mem.put_pod::<u32>(0x1_0008 + index as u32 * 4, value);
+            }
+            prime_syscall(machine, 0x2_0000);
+            assert!(machine.run());
+            machine.emu.x86.cpu().regs.get32(Register::EAX)
+        };
+        {
+            let mem = machine.memory.mem();
+            mem.sub32_mut(buffer, 20).copy_from_slice(&first);
+            mem.sub32_mut(buffer + 20, 20).copy_from_slice(&second);
+            mem.put_pod::<u32>(written, 0xA5A5_A5A5);
+        }
+        assert_eq!(call(&mut machine, 0xF11E_0100, buffer, 2, written), 1);
+        assert_eq!(machine.memory.mem().get_pod::<u32>(written), 2);
+        assert_eq!(&*queue.borrow(), &[first, second]);
+
+        for (handle, buffer, length, written) in [
+            (0xDEAD_BEEF, buffer, 1, written),
+            (0xF11E_0100, 0, 1, written),
+            (0xF11E_0100, buffer, 1025, written),
+            (0xF11E_0100, u32::MAX - 4, 1, written),
+            (0xF11E_0100, machine.memory.mem().len() - 10, 1, written),
+            (0xF11E_0100, buffer, 1, 0),
+            (0xF11E_0100, buffer, 1, machine.memory.mem().len() - 2),
+        ] {
+            assert_eq!(call(&mut machine, handle, buffer, length, written), 0);
+            assert_eq!(&*queue.borrow(), &[first, second]);
+        }
     }
 
     #[test]
@@ -2333,6 +2416,7 @@ mod tests {
         let host = NoHost {
             module_extensions: vec!["widget".into()],
             module_fixture: true,
+            ..NoHost::default()
         };
         let mut machine = Machine::with_limits(Box::new(host), MachineLimits::default()).unwrap();
         machine.prepare_process("probe.exe".into()).unwrap();

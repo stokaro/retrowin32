@@ -180,6 +180,13 @@ impl Default for CodePages {
 
 /// Interface expected of the host platform, implemented by e.g. the browser or SDL.
 pub trait Host: FileSystem {
+    /// Append 20-byte Win32 INPUT_RECORD values to the console input queue.
+    /// The records retain their guest byte layout, including the event union.
+    /// Hosts without a console input provider reject the operation explicitly.
+    fn write_console_input(&self, _records: &[[u8; 20]]) -> Result<u32, ERROR> {
+        Err(ERROR::NOT_SUPPORTED)
+    }
+
     /// Extra module suffixes to preserve when a host opts into a fixed list.
     /// An empty list preserves any explicit suffix. `.dll` and `.exe` are
     /// always recognized. Hosts must keep the list stable for a machine's

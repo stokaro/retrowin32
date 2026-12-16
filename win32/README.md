@@ -34,6 +34,13 @@ using the host's OEM code page. Invalid handles, pointers, and source regions
 fail without changing the buffer. This models console state for embedders; the
 embedding host decides how to present the screen.
 
+`WriteConsoleInputA` validates the standard input handle and a bounded x86
+`INPUT_RECORD` array before passing its 20-byte records to
+`Host::write_console_input`. The host decides whether and where to queue the
+events. Hosts without an input provider return `ERROR_NOT_SUPPORTED`; the
+emulator does not invent an input queue for them. This currently covers the A
+entry point only.
+
 `bcrypt.dll` currently provides unkeyed MD5, SHA-1, and SHA-256 through
 `BCryptOpenAlgorithmProvider`, `BCryptCreateHash`, `BCryptHashData`,
 `BCryptFinishHash`, `BCryptDestroyHash`, and `BCryptCloseAlgorithmProvider`. It

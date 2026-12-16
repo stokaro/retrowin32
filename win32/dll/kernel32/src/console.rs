@@ -1,7 +1,7 @@
 use crate::file::write_file;
 
 use super::file::HFILE;
-use super::file::stdio::{STDERR_HFILE, STDOUT_HFILE};
+use super::file::stdio::{STDERR_HFILE, STDIN_HFILE, STDOUT_HFILE};
 use crate::nls::decode_legacy;
 use memory::{Extensions, ExtensionsMut};
 use win32_system::System;
@@ -309,6 +309,66 @@ pub fn ReadConsoleInputW(
     }
     sys.set_last_error(ERROR::NOT_SUPPORTED);
     false
+}
+
+/// A Win32 INPUT_RECORD is a two-byte event type, two bytes of padding, and
+/// a 16-byte event union on x86. Bound the guest copy before calling the host.
+const INPUT_RECORD_SIZE: u32 = 20;
+const MAX_INPUT_RECORDS_PER_CALL: u32 = 1024;
+
+#[win32_derive::dllexport]
+pub fn WriteConsoleInputA(
+    sys: &dyn System,
+    hConsoleInput: HANDLE<()>,
+    lpBuffer: u32,
+    nLength: u32,
+    lpNumberOfEventsWritten: u32,
+) -> bool {
+    if hConsoleInput.to_raw() != STDIN_HFILE.to_raw() {
+        sys.set_last_error(ERROR::INVALID_HANDLE);
+        return false;
+    }
+    let mem = sys.mem();
+    let Some(byte_len) = nLength.checked_mul(INPUT_RECORD_SIZE) else {
+        sys.set_last_error(ERROR::INVALID_PARAMETER);
+        return false;
+    };
+    let Some(end) = lpBuffer.checked_add(byte_len) else {
+        sys.set_last_error(ERROR::INVALID_PARAMETER);
+        return false;
+    };
+    if nLength > MAX_INPUT_RECORDS_PER_CALL
+        || lpBuffer == 0
+        || lpNumberOfEventsWritten == 0
+        || end > mem.len()
+        || mem.is_oob::<u32>(lpNumberOfEventsWritten)
+    {
+        sys.set_last_error(ERROR::INVALID_PARAMETER);
+        return false;
+    }
+    let records: Vec<[u8; INPUT_RECORD_SIZE as usize]> = mem
+        .slice(lpBuffer..end)
+        .chunks_exact(INPUT_RECORD_SIZE as usize)
+        .map(|record| {
+            let mut value = [0; INPUT_RECORD_SIZE as usize];
+            value.copy_from_slice(record);
+            value
+        })
+        .collect();
+    match sys.host().write_console_input(&records) {
+        Ok(written) if written <= nLength => {
+            mem.put_pod(lpNumberOfEventsWritten, written);
+            true
+        }
+        Ok(_) => {
+            sys.set_last_error(ERROR::INVALID_PARAMETER);
+            false
+        }
+        Err(error) => {
+            sys.set_last_error(error);
+            false
+        }
+    }
 }
 
 #[win32_derive::dllexport]
