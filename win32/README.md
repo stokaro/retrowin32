@@ -34,6 +34,16 @@ using the host's OEM code page. Invalid handles, pointers, and source regions
 fail without changing the buffer. This models console state for embedders; the
 embedding host decides how to present the screen.
 
+`bcrypt.dll` currently provides unkeyed MD5, SHA-1, and SHA-256 through
+`BCryptOpenAlgorithmProvider`, `BCryptCreateHash`, `BCryptHashData`,
+`BCryptFinishHash`, `BCryptDestroyHash`, and `BCryptCloseAlgorithmProvider`.
+It accepts CNG-owned hash objects and non-reusable hashes. It rejects HMAC,
+caller-owned hash objects, reusable hashes, and other algorithms with an
+explicit unsupported status. The hash handles stay valid for destruction after
+`BCryptFinishHash`; stale handles cannot refer to newly created objects.
+`ntdll.dll` also provides `RtlComputeCrc32` with a continuation seed and a
+bounded guest-memory read.
+
 ## The `Host` trait
 
 This crate provides a [`Host` trait](src/host.rs) that captures the API required

@@ -5,6 +5,7 @@ edition = "2024"
 license.workspace = true
 
 [dependencies]
+crc32fast = "1.4"
 memory = { workspace = true }
 win32-derive = { workspace = true }
 win32-system = { workspace = true }

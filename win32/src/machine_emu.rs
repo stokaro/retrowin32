@@ -1495,6 +1495,194 @@ mod tests {
     }
 
     #[test]
+    fn bcrypt_hashes_guest_bytes_and_rejects_stale_handles() {
+        let mut machine =
+            Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        machine
+            .memory
+            .mem()
+            .sub32_mut(0x2_3000, 3)
+            .copy_from_slice(b"abc");
+
+        let call = |machine: &mut Machine, name: &str, args: &[u32]| {
+            let shim = builtin_bcrypt::DLL
+                .shims
+                .iter()
+                .find(|shim| shim.name == name)
+                .unwrap();
+            machine.emu.shims.register(0x2_0000, Ok(shim));
+            for (index, arg) in args.iter().enumerate() {
+                machine
+                    .memory
+                    .mem()
+                    .put_pod::<u32>(0x1_0008 + index as u32 * 4, *arg);
+            }
+            prime_syscall(machine, 0x2_0000);
+            assert!(machine.run(), "{name} failed to dispatch");
+            machine.emu.x86.cpu().regs.get32(Register::EAX)
+        };
+
+        let cases: [(&str, &[u8]); 3] = [
+            (
+                "MD5",
+                &[
+                    0x90, 0x01, 0x50, 0x98, 0x3c, 0xd2, 0x4f, 0xb0, 0xd6, 0x96, 0x3f, 0x7d, 0x28,
+                    0xe1, 0x7f, 0x72,
+                ],
+            ),
+            (
+                "SHA1",
+                &[
+                    0xa9, 0x99, 0x3e, 0x36, 0x47, 0x06, 0x81, 0x6a, 0xba, 0x3e, 0x25, 0x71, 0x78,
+                    0x50, 0xc2, 0x6c, 0x9c, 0xd0, 0xd8, 0x9d,
+                ],
+            ),
+            (
+                "SHA256",
+                &[
+                    0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d,
+                    0xae, 0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10,
+                    0xff, 0x61, 0xf2, 0x00, 0x15, 0xad,
+                ],
+            ),
+        ];
+        for (algorithm, expected) in cases {
+            let algorithm_bytes: Vec<u8> = algorithm
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            machine
+                .memory
+                .mem()
+                .sub32_mut(0x2_1000, algorithm_bytes.len() as u32)
+                .copy_from_slice(&algorithm_bytes);
+            assert_eq!(
+                call(
+                    &mut machine,
+                    "BCryptOpenAlgorithmProvider",
+                    &[0x2_2000, 0x2_1000, 0, 0]
+                ),
+                0
+            );
+            let algorithm_handle = machine.memory.mem().get_pod::<u32>(0x2_2000);
+            assert_eq!(
+                call(
+                    &mut machine,
+                    "BCryptCreateHash",
+                    &[algorithm_handle, 0x2_2004, 0, 0, 0, 0, 0],
+                ),
+                0
+            );
+            let hash_handle = machine.memory.mem().get_pod::<u32>(0x2_2004);
+            assert_eq!(
+                call(
+                    &mut machine,
+                    "BCryptHashData",
+                    &[hash_handle, 0x2_3000, 1, 0]
+                ),
+                0
+            );
+            assert_eq!(
+                call(
+                    &mut machine,
+                    "BCryptHashData",
+                    &[hash_handle, 0xffff_fff0, 64, 0]
+                ),
+                0xc000_000d
+            );
+            assert_eq!(
+                call(
+                    &mut machine,
+                    "BCryptHashData",
+                    &[hash_handle, 0x2_3001, 2, 0]
+                ),
+                0
+            );
+            machine.memory.mem().sub32_mut(0x2_4000, 32).fill(0xa5);
+            assert_eq!(
+                call(
+                    &mut machine,
+                    "BCryptFinishHash",
+                    &[hash_handle, 0x2_4000, expected.len() as u32 - 1, 0],
+                ),
+                0xc000_000d
+            );
+            assert!(
+                machine
+                    .memory
+                    .mem()
+                    .sub32(0x2_4000, 32)
+                    .iter()
+                    .all(|&b| b == 0xa5)
+            );
+            assert_eq!(
+                call(
+                    &mut machine,
+                    "BCryptFinishHash",
+                    &[hash_handle, 0x2_4000, expected.len() as u32, 0],
+                ),
+                0
+            );
+            assert_eq!(
+                machine.memory.mem().sub32(0x2_4000, expected.len() as u32),
+                expected
+            );
+            assert_eq!(call(&mut machine, "BCryptDestroyHash", &[hash_handle]), 0);
+            assert_eq!(
+                call(
+                    &mut machine,
+                    "BCryptHashData",
+                    &[hash_handle, 0x2_3000, 3, 0]
+                ),
+                0xc000_0008
+            );
+            assert_eq!(
+                call(
+                    &mut machine,
+                    "BCryptCloseAlgorithmProvider",
+                    &[algorithm_handle, 0]
+                ),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn rtl_compute_crc32_continues_a_guest_crc() {
+        let mut machine =
+            Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        machine
+            .memory
+            .mem()
+            .sub32_mut(0x2_3000, 9)
+            .copy_from_slice(b"123456789");
+        let shim = builtin_ntdll::DLL
+            .shims
+            .iter()
+            .find(|shim| shim.name == "RtlComputeCrc32")
+            .unwrap();
+        machine.emu.shims.register(0x2_0000, Ok(shim));
+        let call = |machine: &mut Machine, seed: u32, address: u32, length: u32| {
+            for (index, arg) in [seed, address, length].into_iter().enumerate() {
+                machine
+                    .memory
+                    .mem()
+                    .put_pod::<u32>(0x1_0008 + index as u32 * 4, arg);
+            }
+            prime_syscall(machine, 0x2_0000);
+            assert!(machine.run());
+            machine.emu.x86.cpu().regs.get32(Register::EAX)
+        };
+        assert_eq!(call(&mut machine, 0, 0x2_3000, 9), 0xcbf4_3926);
+        let first = call(&mut machine, 0, 0x2_3000, 4);
+        assert_eq!(call(&mut machine, first, 0x2_3004, 5), 0xcbf4_3926);
+        assert_eq!(call(&mut machine, first, 0, 0), first);
+    }
+
+    #[test]
     fn set_file_pointer_accepts_an_unaligned_high_distance_pointer() {
         let mut machine =
             Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();

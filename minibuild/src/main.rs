@@ -68,6 +68,7 @@ fn build_dll(b: B, dll: &str) {
 fn build_dlls(b: B) {
     let dlls = [
         "advapi32",
+        "bcrypt",
         "bass",
         "comctl32",
         "ddraw",
