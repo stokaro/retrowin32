@@ -180,6 +180,13 @@ impl Default for CodePages {
 
 /// Interface expected of the host platform, implemented by e.g. the browser or SDL.
 pub trait Host: FileSystem {
+    /// Read up to `max_records` ANSI console input records. Implementations
+    /// wait for at least one record or return an error; an empty success is not
+    /// a completed Win32 read. The guest record layout is 20 bytes on x86.
+    fn read_console_input_a(&self, _max_records: u32) -> Result<Vec<[u8; 20]>, ERROR> {
+        Err(ERROR::NOT_SUPPORTED)
+    }
+
     /// Append 20-byte Win32 INPUT_RECORD values to the console input queue.
     /// The records retain their guest byte layout, including the event union.
     /// Hosts without a console input provider reject the operation explicitly.

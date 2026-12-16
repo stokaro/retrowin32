@@ -161,6 +161,7 @@ where
 pub enum ProcessInitError {
     NotInitialized,
     AlreadyInitialized,
+    InvalidImageBase,
 }
 
 impl std::fmt::Display for ProcessInitError {
@@ -168,6 +169,7 @@ impl std::fmt::Display for ProcessInitError {
         match self {
             Self::NotInitialized => formatter.write_str("guest process is not initialized"),
             Self::AlreadyInitialized => formatter.write_str("guest process already initialized"),
+            Self::InvalidImageBase => formatter.write_str("program image base is not mapped"),
         }
     }
 }
@@ -426,6 +428,32 @@ impl MachineX<Emulator> {
         let retrowin32_syscall = b"\x0f\x34\xc3"; // sysenter; ret
         kernel32::get_state(self).init_process(&self.memory, retrowin32_syscall, cmdline);
         self.emu.process_initialized = true;
+        Ok(())
+    }
+
+    /// Name an embedding host's mapped guest program image as the process
+    /// executable. `GetModuleHandleA(NULL)` and the guest PEB then expose the
+    /// same base. The host owns the image bytes and must install them before
+    /// loading DLLs; this method does not parse or grant access to a host file.
+    pub fn set_program_image_base(&mut self, base: u32) -> Result<(), ProcessInitError> {
+        if !self.emu.process_initialized {
+            return Err(ProcessInitError::NotInitialized);
+        }
+        if kernel32::get_state(self).image_base != 0 {
+            return Err(ProcessInitError::AlreadyInitialized);
+        }
+        if base < win32_system::memory::LOWEST_ADDRESS
+            || !self
+                .memory
+                .mappings
+                .vec()
+                .iter()
+                .any(|mapping| mapping.addr == base && mapping.size > 0)
+        {
+            return Err(ProcessInitError::InvalidImageBase);
+        }
+        kernel32::get_state(self).image_base = base;
+        kernel32::peb_mut(self).ImageBaseAddress = base;
         Ok(())
     }
 
@@ -1205,6 +1233,7 @@ mod tests {
         module_extensions: Vec<String>,
         module_fixture: bool,
         console_input: Option<Rc<std::cell::RefCell<Vec<[u8; 20]>>>>,
+        console_read: Option<Rc<std::cell::RefCell<std::collections::VecDeque<[u8; 20]>>>>,
         block_result: Option<bool>,
     }
 
@@ -1294,6 +1323,18 @@ mod tests {
     }
 
     impl host::Host for NoHost {
+        fn read_console_input_a(&self, max_records: u32) -> Result<Vec<[u8; 20]>, host::ERROR> {
+            let Some(queue) = &self.console_read else {
+                return Err(host::ERROR::NOT_SUPPORTED);
+            };
+            let mut queue = queue.borrow_mut();
+            if queue.is_empty() {
+                return Err(host::ERROR::NOT_SUPPORTED);
+            }
+            let count = queue.len().min(max_records as usize);
+            Ok(queue.drain(..count).collect())
+        }
+
         fn write_console_input(&self, records: &[[u8; 20]]) -> Result<u32, host::ERROR> {
             let Some(queue) = &self.console_input else {
                 return Err(host::ERROR::NOT_SUPPORTED);
@@ -1349,6 +1390,43 @@ mod tests {
         ) -> Box<dyn host::Audio> {
             unreachable!()
         }
+    }
+
+    #[test]
+    fn embedding_program_image_base_updates_get_module_handle_and_peb() {
+        let mut machine =
+            Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();
+        assert_eq!(
+            machine.set_program_image_base(0x20_0000),
+            Err(ProcessInitError::NotInitialized)
+        );
+        machine.prepare_process("probe.exe".into()).unwrap();
+        assert_eq!(
+            machine.set_program_image_base(0),
+            Err(ProcessInitError::InvalidImageBase)
+        );
+        assert_eq!(
+            machine.set_program_image_base(0x20_0000),
+            Err(ProcessInitError::InvalidImageBase)
+        );
+        let base = machine.allocate_guest_mapping(4096).unwrap();
+        machine.set_program_image_base(base).unwrap();
+        assert_eq!(kernel32::get_state(&machine).image_base, base);
+        assert_eq!(kernel32::peb_mut(&machine).ImageBaseAddress, base);
+        assert_eq!(
+            machine.set_program_image_base(base),
+            Err(ProcessInitError::AlreadyInitialized)
+        );
+        let shim = kernel32::DLL
+            .shims
+            .iter()
+            .find(|shim| shim.name == "GetModuleHandleA")
+            .unwrap();
+        machine.emu.shims.register(0x20_000, Ok(shim));
+        machine.memory.mem().put_pod::<u32>(0x1_0008, 0);
+        prime_syscall(&mut machine, 0x20_000);
+        assert!(machine.run());
+        assert_eq!(machine.emu.x86.cpu().regs.get32(Register::EAX), base);
     }
 
     #[test]
@@ -2140,6 +2218,66 @@ mod tests {
         prime_syscall(&mut machine, 0x2_1000);
         assert!(machine.run());
         assert_eq!(machine.emu.x86.cpu().regs.get32(Register::EAX), 0x08);
+    }
+
+    #[test]
+    fn read_console_input_a_checks_guest_buffers_before_consuming_host_records() {
+        let first = [
+            1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0x46, 0, 0x21, 0, b'f', 0, 0, 0, 0, 0,
+        ];
+        let second = [
+            1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0x46, 0, 0x21, 0, b'f', 0, 0, 0, 0, 0,
+        ];
+        let queue = Rc::new(std::cell::RefCell::new(std::collections::VecDeque::from([
+            first, second,
+        ])));
+        let host = NoHost {
+            console_read: Some(queue.clone()),
+            ..NoHost::default()
+        };
+        let mut machine = Machine::with_limits(Box::new(host), MachineLimits::default()).unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        let shim = kernel32::DLL
+            .shims
+            .iter()
+            .find(|shim| shim.name == "ReadConsoleInputA")
+            .unwrap();
+        machine.emu.shims.register(0x2_0000, Ok(shim));
+        let buffer = 0x2_2000;
+        let read = 0x2_3000;
+        let call = |machine: &mut Machine, handle, buffer, length, read| {
+            let mem = machine.memory.mem();
+            for (index, value) in [handle, buffer, length, read].into_iter().enumerate() {
+                mem.put_pod::<u32>(0x1_0008 + index as u32 * 4, value);
+            }
+            prime_syscall(machine, 0x2_0000);
+            assert!(machine.run());
+            machine.emu.x86.cpu().regs.get32(Register::EAX)
+        };
+        for (handle, buffer, length, read) in [
+            (0xDEAD_BEEF, buffer, 1, read),
+            (0xF11E_0100, 0, 1, read),
+            (0xF11E_0100, buffer, 0, read),
+            (0xF11E_0100, buffer, 1025, read),
+            (0xF11E_0100, u32::MAX - 4, 1, read),
+            (0xF11E_0100, machine.memory.mem().len() - 10, 1, read),
+            (0xF11E_0100, buffer, 1, 0),
+            (0xF11E_0100, buffer, 1, machine.memory.mem().len() - 2),
+        ] {
+            assert_eq!(call(&mut machine, handle, buffer, length, read), 0);
+            assert_eq!(queue.borrow().len(), 2);
+        }
+        machine.memory.mem().sub32_mut(buffer, 41).fill(0xA5);
+        assert_eq!(call(&mut machine, 0xF11E_0100, buffer, 1, read), 1);
+        assert_eq!(machine.memory.mem().get_pod::<u32>(read), 1);
+        assert_eq!(machine.memory.mem().sub32(buffer, 20), &first);
+        assert_eq!(machine.memory.mem().get_pod::<u8>(buffer + 20), 0xA5);
+        assert_eq!(queue.borrow().len(), 1);
+        assert_eq!(call(&mut machine, 0xF11E_0100, buffer, 2, read), 1);
+        assert_eq!(machine.memory.mem().get_pod::<u32>(read), 1);
+        assert_eq!(machine.memory.mem().sub32(buffer, 20), &second);
+        assert!(queue.borrow().is_empty());
+        assert_eq!(call(&mut machine, 0xF11E_0100, buffer, 1, read), 0);
     }
 
     #[test]
