@@ -1099,6 +1099,7 @@ impl MachineX<Emulator> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use builtin_user32 as user32;
     use memory::ExtensionsMut;
     use win32_system::{System, dll::Shim};
     use win32_winapi::HMODULE;
@@ -2017,6 +2018,49 @@ mod tests {
         assert!(machine.run());
         assert_eq!(machine.emu.x86.cpu().regs.get32(Register::EAX), 0);
         assert_eq!(machine.memory.mem().get_pod::<u32>(0x2_3000), 0xA5A5_A5A5);
+    }
+
+    #[test]
+    fn keyboard_name_and_virtual_key_exports_use_bounded_guest_buffers() {
+        let mut machine =
+            Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        for (address, name) in [(0x2_0000, "GetKeyNameTextA"), (0x2_1000, "MapVirtualKeyA")] {
+            let shim = user32::DLL
+                .shims
+                .iter()
+                .find(|shim| shim.name == name)
+                .unwrap();
+            machine.emu.shims.register(address, Ok(shim));
+        }
+        let name = 0x2_2000;
+        let call_name = |machine: &mut Machine, buffer, length| {
+            let mem = machine.memory.mem();
+            for (index, value) in [0x000e_0000, buffer, length].into_iter().enumerate() {
+                mem.put_pod::<u32>(0x1_0008 + index as u32 * 4, value);
+            }
+            prime_syscall(machine, 0x2_0000);
+            assert!(machine.run());
+            machine.emu.x86.cpu().regs.get32(Register::EAX)
+        };
+        machine.memory.mem().sub32_mut(name, 12).fill(0xAA);
+        assert_eq!(call_name(&mut machine, name, 10), 9);
+        assert_eq!(machine.memory.mem().sub32(name, 10), b"Backspace\0");
+        machine.memory.mem().sub32_mut(name, 12).fill(0xAA);
+        assert_eq!(call_name(&mut machine, name, 5), 4);
+        assert_eq!(machine.memory.mem().sub32(name, 5), b"Back\0");
+        assert_eq!(machine.memory.mem().get_pod::<u8>(name + 5), 0xAA);
+        let invalid = machine.memory.mem().len() - 2;
+        assert_eq!(call_name(&mut machine, invalid, 10), 0);
+
+        {
+            let mem = machine.memory.mem();
+            mem.put_pod::<u32>(0x1_0008, 0x0e);
+            mem.put_pod::<u32>(0x1_000c, 1);
+        }
+        prime_syscall(&mut machine, 0x2_1000);
+        assert!(machine.run());
+        assert_eq!(machine.emu.x86.cpu().regs.get32(Register::EAX), 0x08);
     }
 
     #[test]

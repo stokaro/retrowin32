@@ -41,6 +41,13 @@ events. Hosts without an input provider return `ERROR_NOT_SUPPORTED`; the
 emulator does not invent an input queue for them. This currently covers the A
 entry point only.
 
+`GetKeyNameTextA` and `MapVirtualKeyA` use the U.S. English keyboard layout
+(`04090409`) observed through those Windows APIs on Windows 10. Names and
+scan-code mappings are stored as data in `keyboard_layout_en_us.rs`; no Windows
+implementation code was copied. The name call truncates to the caller's bounded
+output buffer and rejects invalid guest ranges. Other keyboard layouts, the
+wide-character name call, and keyboard state are not yet modeled.
+
 `bcrypt.dll` currently provides unkeyed MD5, SHA-1, and SHA-256 through
 `BCryptOpenAlgorithmProvider`, `BCryptCreateHash`, `BCryptHashData`,
 `BCryptFinishHash`, `BCryptDestroyHash`, and `BCryptCloseAlgorithmProvider`. It
