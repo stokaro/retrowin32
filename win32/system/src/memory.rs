@@ -14,6 +14,35 @@ pub fn align_to(n: u32, align: usize) -> u32 {
     (n + add) & !add
 }
 
+/// Bounds on the unnamed file views created by `CreateFileMappingA` and
+/// `MapViewOfFile`. `None` disables a bound.
+///
+/// Disabling a bound does not lift the others. Every view still needs free
+/// guest address space, and its copy is charged to the bulk memory budget.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FileMappingLimits {
+    /// The largest view in bytes, before rounding up to whole pages.
+    pub view_bytes: Option<u32>,
+    /// Section handles that may be open at the same time.
+    pub sections: Option<usize>,
+    /// Views that may be mapped at the same time.
+    pub views: Option<usize>,
+}
+
+impl FileMappingLimits {
+    pub const DEFAULT: Self = Self {
+        view_bytes: Some(32 << 20),
+        sections: Some(256),
+        views: Some(256),
+    };
+}
+
+impl Default for FileMappingLimits {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 pub fn round_up_to_page_granularity(size: u32) -> u32 {
     size + (0x1000 - 1) & !(0x1000 - 1)
 }

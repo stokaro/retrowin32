@@ -11,7 +11,11 @@ use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
 };
-use win32_system::{dll::Handler, host, memory::Memory};
+use win32_system::{
+    dll::Handler,
+    host,
+    memory::{FileMappingLimits, Memory},
+};
 use win32_winapi::calling_convention::ABIReturn;
 
 const PAGE_SIZE: usize = 4096;
@@ -29,7 +33,10 @@ pub struct MachineLimits {
     pub instructions: Option<usize>,
     pub host_calls: Option<usize>,
     /// Bytes touched by x86 string instructions, including every REP iteration.
+    /// OS services such as `MapViewOfFile` charge their copies here as well.
     pub bulk_memory_bytes: Option<usize>,
+    /// Bounds on unnamed file views. See [`FileMappingLimits`].
+    pub file_mappings: FileMappingLimits,
 }
 
 /// A checked view of one call made by the guest.
@@ -202,6 +209,7 @@ impl Default for MachineLimits {
             instructions: None,
             host_calls: None,
             bulk_memory_bytes: None,
+            file_mappings: FileMappingLimits::DEFAULT,
         }
     }
 }
@@ -1536,6 +1544,7 @@ mod tests {
             instructions: Some(5_000_000),
             host_calls: Some(4096),
             bulk_memory_bytes: Some(64 << 20),
+            file_mappings: FileMappingLimits::DEFAULT,
         };
 
         assert_eq!(limits.validate().unwrap(), limits);
@@ -1585,6 +1594,7 @@ mod tests {
             instructions: Some(3),
             host_calls: None,
             bulk_memory_bytes: None,
+            file_mappings: FileMappingLimits::DEFAULT,
         };
         let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
         machine
@@ -1617,6 +1627,7 @@ mod tests {
             instructions: Some(300),
             host_calls: None,
             bulk_memory_bytes: None,
+            file_mappings: FileMappingLimits::DEFAULT,
         };
         let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
         let cpu = machine.emu.x86.new_cpu();
@@ -1642,6 +1653,7 @@ mod tests {
             instructions: Some(100),
             host_calls: None,
             bulk_memory_bytes: Some(16),
+            file_mappings: FileMappingLimits::DEFAULT,
         };
         let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
         machine
@@ -1678,6 +1690,7 @@ mod tests {
             instructions: None,
             host_calls: Some(0),
             bulk_memory_bytes: None,
+            file_mappings: FileMappingLimits::DEFAULT,
         };
         let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
         machine.emu.x86.new_cpu().state = x86::CPUState::SysCall;
@@ -2428,6 +2441,7 @@ mod tests {
             instructions: Some(100),
             host_calls: Some(1),
             bulk_memory_bytes: None,
+            file_mappings: FileMappingLimits::DEFAULT,
         };
         let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
         machine.prepare_process("probe.exe".into()).unwrap();
@@ -2730,6 +2744,7 @@ mod tests {
             instructions: Some(1_000),
             host_calls: Some(2),
             bulk_memory_bytes: None,
+            file_mappings: FileMappingLimits::DEFAULT,
         };
         let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
         machine.prepare_process("probe.exe".into()).unwrap();
@@ -2761,6 +2776,7 @@ mod tests {
             instructions: Some(1_000),
             host_calls: Some(2),
             bulk_memory_bytes: None,
+            file_mappings: FileMappingLimits::DEFAULT,
         };
         let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
         machine.prepare_process("probe.exe".into()).unwrap();
@@ -2802,6 +2818,7 @@ mod tests {
                 instructions: Some(100),
                 host_calls: Some(1),
                 bulk_memory_bytes: None,
+                file_mappings: FileMappingLimits::DEFAULT,
             },
         )
         .unwrap();
@@ -2839,6 +2856,7 @@ mod tests {
                 instructions: Some(50_000),
                 host_calls: Some(16),
                 bulk_memory_bytes: None,
+                file_mappings: FileMappingLimits::DEFAULT,
             },
         )
         .unwrap();
@@ -2938,6 +2956,7 @@ mod tests {
                 instructions: Some(50_000),
                 host_calls: Some(16),
                 bulk_memory_bytes: None,
+                file_mappings: FileMappingLimits::DEFAULT,
             },
         )
         .unwrap();

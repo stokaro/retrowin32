@@ -85,6 +85,17 @@ impl System for Machine {
         }
     }
 
+    fn file_mapping_limits(&self) -> win32_system::memory::FileMappingLimits {
+        #[cfg(feature = "x86-emu")]
+        {
+            self.limits().file_mappings
+        }
+        #[cfg(not(feature = "x86-emu"))]
+        {
+            win32_system::memory::FileMappingLimits::DEFAULT
+        }
+    }
+
     fn host(&self) -> &dyn host::Host {
         self.host.as_ref()
     }

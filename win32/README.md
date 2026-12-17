@@ -50,10 +50,19 @@ the bytes into a fresh guest region aligned to 64 KiB, and a writable view
 writes back only its own range when it is unmapped. A view stays valid after
 both the file and the section handles are closed. Named and pagefile-backed
 sections, misaligned offsets and a second concurrent view of one section fail
-with a Win32 error, because the copy model cannot keep two views coherent. View
-and copy sizes are bounded and charged to the bulk memory budget through
-`System::charge_bulk_memory`. A failed read or write leaves the guest address
-space and the file unchanged.
+with a Win32 error, because the copy model cannot keep two views coherent. A
+failed read or write leaves the guest address space and the file unchanged.
+
+`MachineLimits::file_mappings` bounds this emulation with a `FileMappingLimits`
+value. `view_bytes` caps the size of one view before page rounding (default 32
+MiB), `sections` caps the open section handles (default 256) and `views` caps
+the views mapped at the same time (default 256). Set a field to `None` to
+disable that bound. A call that exceeds a bound returns
+`ERROR_NOT_ENOUGH_MEMORY`. The other limits always apply: a view needs enough
+free guest address space, and both the copy into the view and the clearing of
+its pages are charged to `bulk_memory_bytes` through
+`System::charge_bulk_memory`. Other `System` implementations get the defaults
+unless they override `System::file_mapping_limits`.
 
 `wsprintfA` formats into a private buffer of at most 1024 bytes, including the
 terminator, and copies only a complete result to the guest. It supports the

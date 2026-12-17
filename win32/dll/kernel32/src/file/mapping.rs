@@ -4,13 +4,12 @@ use memory::{Extensions, ExtensionsMut};
 use std::{collections::HashMap, rc::Rc};
 use win32_system::{
     System, host,
-    memory::{LOWEST_ADDRESS, Mapping, round_up_to_page_granularity},
+    memory::{LOWEST_ADDRESS, Mapping},
 };
 use win32_winapi::{ERROR, HANDLE};
 
 const GRANULARITY: u32 = 0x10000;
-const MAX_VIEW: u32 = 32 << 20;
-const MAX_SECTIONS: usize = 256;
+const PAGE: u32 = 0x1000;
 const FILE_MAP_WRITE: u32 = 2;
 const FILE_MAP_READ: u32 = 4;
 const FILE_MAP_ALL_ACCESS: u32 = 0xf001f;
@@ -25,6 +24,8 @@ struct View {
     section: Rc<Section>,
     offset: u64,
     len: u32,
+    /// `len` rounded up to whole pages: the guest region the view occupies.
+    size: u32,
     writable: bool,
 }
 
@@ -79,8 +80,12 @@ fn create_section(
     if !writable && protection != PAGE::READONLY.bits() {
         return Err(ERROR::NOT_SUPPORTED);
     }
+    let limits = sys.file_mapping_limits();
     let mut state = get_state(sys);
-    if state.mappings.sections.len() >= MAX_SECTIONS {
+    if limits
+        .sections
+        .is_some_and(|max| state.mappings.sections.len() >= max)
+    {
         return Err(ERROR::NOT_ENOUGH_MEMORY);
     }
     let file = state.files.get(file).ok_or(ERROR::INVALID_HANDLE)?;
@@ -141,6 +146,7 @@ fn map_view(
     offset: u64,
     len: u32,
 ) -> Result<u32, ERROR> {
+    let limits = sys.file_mapping_limits();
     let section = {
         let state = get_state(sys);
         let section = state
@@ -148,7 +154,10 @@ fn map_view(
             .sections
             .get(&handle)
             .ok_or(ERROR::INVALID_HANDLE)?;
-        if state.mappings.views.len() >= MAX_SECTIONS {
+        if limits
+            .views
+            .is_some_and(|max| state.mappings.views.len() >= max)
+        {
             return Err(ERROR::NOT_ENOUGH_MEMORY);
         }
         if state
@@ -182,16 +191,27 @@ fn map_view(
     if requested == 0 || requested > remaining {
         return Err(ERROR::INVALID_PARAMETER);
     }
-    if requested > u64::from(MAX_VIEW) {
+    if limits
+        .view_bytes
+        .is_some_and(|max| requested > u64::from(max))
+    {
         return Err(ERROR::NOT_ENOUGH_MEMORY);
     }
-    let len = requested as u32;
-    let size = round_up_to_page_granularity(len);
+    // Without a configured bound, free guest address space and the bulk
+    // memory budget still limit the view.
+    let len = u32::try_from(requested).map_err(|_| ERROR::NOT_ENOUGH_MEMORY)?;
+    let size = len
+        .checked_next_multiple_of(PAGE)
+        .ok_or(ERROR::NOT_ENOUGH_MEMORY)?;
     let memory = sys.memory();
     let base =
         view_base(memory.mappings.vec(), memory.len(), size).ok_or(ERROR::NOT_ENOUGH_MEMORY)?;
     // Reserve the cost of clearing the view even if the host read fails.
-    if !sys.charge_bulk_memory((size as usize) * 2) {
+    let charge = usize::try_from(size)
+        .ok()
+        .and_then(|size| size.checked_mul(2))
+        .ok_or(ERROR::NOT_ENOUGH_MEMORY)?;
+    if !sys.charge_bulk_memory(charge) {
         return Err(ERROR::NOT_ENOUGH_MEMORY);
     }
     let bytes = sys.mem().sub32_mut(base, size);
@@ -215,6 +235,7 @@ fn map_view(
         section,
         offset,
         len,
+        size,
         writable,
     };
     get_state(sys).mappings.views.insert(base, view);
@@ -235,10 +256,7 @@ fn unmap_view(sys: &mut dyn System, base: u32) -> Result<bool, ERROR> {
             .views
             .get(&base)
             .ok_or(ERROR::INVALID_ADDRESS)?;
-        (
-            round_up_to_page_granularity(view.len),
-            if view.writable { view.len } else { 0 },
-        )
+        (view.size, if view.writable { view.len } else { 0 })
     };
     if write_len != 0 {
         if !sys.charge_bulk_memory(write_len as usize) {

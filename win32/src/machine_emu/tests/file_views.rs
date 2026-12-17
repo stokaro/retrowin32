@@ -73,15 +73,27 @@ fn prepare(budget: usize) -> (Machine, File, u32) {
         bulk_memory_bytes: Some(budget),
         ..MachineLimits::default()
     };
+    prepare_with(limits, vec![0x55; 0x10004])
+}
+
+fn prepare_with(limits: MachineLimits, contents: Vec<u8>) -> (Machine, File, u32) {
     let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
     machine.prepare_process("probe.exe".into()).unwrap();
-    let mut file = File(Rc::new(RefCell::new(Cursor::new(vec![0x55; 0x10004]))));
+    let mut file = File(Rc::new(RefCell::new(Cursor::new(contents))));
     file.seek(SeekFrom::Start(77)).unwrap();
     let handle = kernel32::file::get_state(&machine)
         .files
         .add(Box::new(file.clone()));
     (machine, file, handle.raw)
 }
+
+fn last_error(m: &Machine) -> u32 {
+    kernel32::teb_mut(m).LastErrorValue
+}
+
+const NOT_ENOUGH_MEMORY: u32 = 8;
+const PAGE_READONLY: u32 = 2;
+const FILE_MAP_READ: u32 = 4;
 
 fn invoke(m: &mut Machine, name: &str, args: &[u32]) -> u32 {
     let shim = kernel32::DLL.shims.iter().find(|s| s.name == name).unwrap();
@@ -185,4 +197,216 @@ fn failed_writeback_preserves_the_view_for_retry() {
     file.0.borrow_mut().get_mut().resize(4, 3);
     assert_ne!(invoke(&mut m, "UnmapViewOfFile", &[base]), 0);
     assert_eq!(&file.0.borrow().get_ref()[..], &[8; 4]);
+}
+
+#[test]
+fn default_limits_keep_the_documented_bounds() {
+    assert_eq!(
+        MachineLimits::default().file_mappings,
+        FileMappingLimits {
+            view_bytes: Some(32 << 20),
+            sections: Some(256),
+            views: Some(256),
+        }
+    );
+    let (mut m, _, handle) = prepare_with(MachineLimits::default(), vec![7; (32 << 20) + 1]);
+    let large = invoke(
+        &mut m,
+        "CreateFileMappingA",
+        &[handle, 0, PAGE_READONLY, 0, 0, 0],
+    );
+    assert_ne!(large, 0);
+    assert_eq!(
+        invoke(&mut m, "MapViewOfFile", &[large, FILE_MAP_READ, 0, 0, 0]),
+        0
+    );
+    assert_eq!(last_error(&m), NOT_ENOUGH_MEMORY);
+    let base = invoke(
+        &mut m,
+        "MapViewOfFile",
+        &[large, FILE_MAP_READ, 0, 0, 32 << 20],
+    );
+    assert_ne!(base, 0);
+    assert_ne!(invoke(&mut m, "UnmapViewOfFile", &[base]), 0);
+
+    // 255 more sections reach the bound. One view each reaches the view bound.
+    let mut sections = vec![large];
+    for _ in 1..256 {
+        let section = invoke(
+            &mut m,
+            "CreateFileMappingA",
+            &[handle, 0, PAGE_READONLY, 0, 4, 0],
+        );
+        assert_ne!(section, 0);
+        sections.push(section);
+    }
+    assert_eq!(
+        invoke(
+            &mut m,
+            "CreateFileMappingA",
+            &[handle, 0, PAGE_READONLY, 0, 4, 0]
+        ),
+        0
+    );
+    assert_eq!(last_error(&m), NOT_ENOUGH_MEMORY);
+    for &section in &sections {
+        assert_ne!(
+            invoke(&mut m, "MapViewOfFile", &[section, FILE_MAP_READ, 0, 0, 4]),
+            0
+        );
+    }
+    // A closed section frees its slot. Its view still counts.
+    assert_ne!(invoke(&mut m, "CloseHandle", &[sections[1]]), 0);
+    let spare = invoke(
+        &mut m,
+        "CreateFileMappingA",
+        &[handle, 0, PAGE_READONLY, 0, 4, 0],
+    );
+    assert_ne!(spare, 0);
+    assert_eq!(
+        invoke(&mut m, "MapViewOfFile", &[spare, FILE_MAP_READ, 0, 0, 4]),
+        0
+    );
+    assert_eq!(last_error(&m), NOT_ENOUGH_MEMORY);
+}
+
+#[test]
+fn custom_limits_apply_independently() {
+    let limits = MachineLimits {
+        file_mappings: FileMappingLimits {
+            view_bytes: Some(0x2000),
+            sections: Some(2),
+            views: Some(1),
+        },
+        ..MachineLimits::default()
+    };
+    let (mut m, _, handle) = prepare_with(limits, vec![9; 0x3000]);
+    let first = invoke(
+        &mut m,
+        "CreateFileMappingA",
+        &[handle, 0, PAGE_READONLY, 0, 0, 0],
+    );
+    let second = invoke(
+        &mut m,
+        "CreateFileMappingA",
+        &[handle, 0, PAGE_READONLY, 0, 0, 0],
+    );
+    assert!(first != 0 && second != 0);
+    assert_eq!(
+        invoke(
+            &mut m,
+            "CreateFileMappingA",
+            &[handle, 0, PAGE_READONLY, 0, 0, 0]
+        ),
+        0
+    );
+    assert_eq!(last_error(&m), NOT_ENOUGH_MEMORY);
+
+    assert_eq!(
+        invoke(&mut m, "MapViewOfFile", &[first, FILE_MAP_READ, 0, 0, 0]),
+        0
+    );
+    assert_eq!(
+        invoke(
+            &mut m,
+            "MapViewOfFile",
+            &[first, FILE_MAP_READ, 0, 0, 0x2001]
+        ),
+        0
+    );
+    assert_eq!(last_error(&m), NOT_ENOUGH_MEMORY);
+    let base = invoke(
+        &mut m,
+        "MapViewOfFile",
+        &[first, FILE_MAP_READ, 0, 0, 0x2000],
+    );
+    assert_ne!(base, 0);
+    assert_eq!(
+        invoke(&mut m, "MapViewOfFile", &[second, FILE_MAP_READ, 0, 0, 4]),
+        0
+    );
+    assert_eq!(last_error(&m), NOT_ENOUGH_MEMORY);
+    assert_ne!(invoke(&mut m, "UnmapViewOfFile", &[base]), 0);
+    assert_ne!(
+        invoke(&mut m, "MapViewOfFile", &[second, FILE_MAP_READ, 0, 0, 4]),
+        0
+    );
+}
+
+#[test]
+fn disabled_limits_still_need_address_space_and_copy_budget() {
+    let unbounded = FileMappingLimits {
+        view_bytes: None,
+        sections: None,
+        views: None,
+    };
+    let limits = MachineLimits {
+        file_mappings: unbounded,
+        ..MachineLimits::default()
+    };
+    let mut contents = vec![1; (32 << 20) + 0x1001];
+    *contents.last_mut().unwrap() = 2;
+    let (mut m, _, handle) = prepare_with(limits, contents);
+    let large = invoke(
+        &mut m,
+        "CreateFileMappingA",
+        &[handle, 0, PAGE_READONLY, 0, 0, 0],
+    );
+    let base = invoke(&mut m, "MapViewOfFile", &[large, FILE_MAP_READ, 0, 0, 0]);
+    assert_ne!(base, 0);
+    assert_eq!(m.mem().sub32(base + (32 << 20) + 0x1000, 2), &[2, 0]);
+    assert_ne!(invoke(&mut m, "UnmapViewOfFile", &[base]), 0);
+    for _ in 0..300 {
+        let section = invoke(
+            &mut m,
+            "CreateFileMappingA",
+            &[handle, 0, PAGE_READONLY, 0, 4, 0],
+        );
+        assert_ne!(section, 0);
+        assert_ne!(
+            invoke(&mut m, "MapViewOfFile", &[section, FILE_MAP_READ, 0, 0, 4]),
+            0
+        );
+    }
+
+    // A view larger than the free guest address space still fails cleanly.
+    let small = MachineLimits {
+        memory_bytes: 16 << 20,
+        file_mappings: unbounded,
+        ..MachineLimits::default()
+    };
+    let (mut m, _, handle) = prepare_with(small, vec![3; 16 << 20]);
+    let count = m.memory.mappings.vec().len();
+    let section = invoke(
+        &mut m,
+        "CreateFileMappingA",
+        &[handle, 0, PAGE_READONLY, 0, 0, 0],
+    );
+    assert_eq!(
+        invoke(&mut m, "MapViewOfFile", &[section, FILE_MAP_READ, 0, 0, 0]),
+        0
+    );
+    assert_eq!(last_error(&m), NOT_ENOUGH_MEMORY);
+    assert_eq!(m.memory.mappings.vec().len(), count);
+    assert_eq!(m.bulk_memory_work(), 0);
+
+    // So does a copy that exceeds the bulk memory budget.
+    let budget = MachineLimits {
+        bulk_memory_bytes: Some(0x2000),
+        file_mappings: unbounded,
+        ..MachineLimits::default()
+    };
+    let (mut m, _, handle) = prepare_with(budget, vec![4; 0x2000]);
+    let count = m.memory.mappings.vec().len();
+    let section = invoke(
+        &mut m,
+        "CreateFileMappingA",
+        &[handle, 0, PAGE_READONLY, 0, 0, 0],
+    );
+    assert_eq!(
+        invoke(&mut m, "MapViewOfFile", &[section, FILE_MAP_READ, 0, 0, 0]),
+        0
+    );
+    assert_eq!(m.memory.mappings.vec().len(), count);
+    assert!(matches!(m.emu.x86.cpu().state, x86::CPUState::Error(_)));
 }

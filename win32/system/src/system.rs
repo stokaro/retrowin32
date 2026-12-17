@@ -23,6 +23,12 @@ pub trait System {
     /// Account for memory copied on behalf of a guest by an OS service.
     fn charge_bulk_memory(&mut self, bytes: usize) -> bool;
 
+    /// Bounds on unnamed file views. Embedders that do not configure them
+    /// get the documented defaults.
+    fn file_mapping_limits(&self) -> crate::memory::FileMappingLimits {
+        crate::memory::FileMappingLimits::DEFAULT
+    }
+
     fn host(&self) -> &dyn host::Host;
 
     fn call_x86(&mut self, func: u32, args: Vec<u32>) -> Pin<Box<dyn Future<Output = u32> + '_>>;
