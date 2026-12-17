@@ -1462,6 +1462,38 @@ mod tests {
     }
 
     #[test]
+    fn is_bad_read_ptr_checks_every_byte_in_the_range() {
+        let mut machine =
+            Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        let base = machine.allocate_guest_mapping(4096).unwrap();
+        let shim = kernel32::DLL
+            .shims
+            .iter()
+            .find(|shim| shim.name == "IsBadReadPtr")
+            .unwrap();
+        machine.emu.shims.register(0x20_000, Ok(shim));
+        for (addr, size, bad) in [
+            (0, 0, false),
+            (0, 1, true),
+            (base, 4096, false),
+            (base + 4095, 2, true),
+            (base + 4096, 0, false),
+            (base, u32::MAX, true),
+        ] {
+            machine.memory.mem().put_pod::<u32>(0x1_0008, addr);
+            machine.memory.mem().put_pod::<u32>(0x1_000c, size);
+            prime_syscall(&mut machine, 0x20_000);
+            assert!(machine.run());
+            assert_eq!(
+                machine.emu.x86.cpu().regs.get32(Register::EAX) != 0,
+                bad,
+                "{addr:#x} + {size:#x}"
+            );
+        }
+    }
+
+    #[test]
     fn machine_limits_reject_unbounded_memory_shapes() {
         for memory_bytes in [
             MIN_GUEST_MEMORY_BYTES - 1,

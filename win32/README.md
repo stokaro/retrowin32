@@ -35,11 +35,13 @@ fail without changing the buffer. This models console state for embedders; the
 embedding host decides how to present the screen.
 
 [`IsBadCodePtr`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-isbadcodeptr)
-checks whether one byte is readable at the supplied guest address. It uses
-the image-section protections and private mappings reported by `VirtualQuery`.
-It rejects the low reservation, unmapped space, inaccessible sections and
-addresses outside the guest backing store. It cannot certify a callable
-function or track later changes to the mapping.
+checks whether one byte is readable at the supplied guest address.
+[`IsBadReadPtr`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-isbadreadptr)
+checks every region spanned by the buffer and accepts empty ranges. Both
+use the image-section protections and private mappings reported by
+`VirtualQuery`. Nonempty reads fail in the low reservation, unmapped space,
+inaccessible sections or outside the backing store. Neither probe can certify
+a callable function or track later changes to the mapping.
 
 `WriteConsoleInputA` validates the standard input handle and a bounded x86
 `INPUT_RECORD` array before passing its 20-byte records to
