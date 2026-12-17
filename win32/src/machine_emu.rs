@@ -1212,6 +1212,7 @@ mod tests {
     use x86::Register;
 
     mod file_views;
+    mod formatted_output;
 
     fn call_shim(machine: &mut Machine, shim: &'static Shim, args: &[u32]) -> u32 {
         let address = 0x20_000;

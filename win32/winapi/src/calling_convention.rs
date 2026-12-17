@@ -256,6 +256,18 @@ impl<'a> FromArg<'a> for Option<&'a Str16> {
 #[derive(Debug)]
 pub struct VarArgs(u32);
 impl VarArgs {
+    /// Read one x86 variadic argument without assuming the guest supplied
+    /// a complete, aligned stack slot.
+    pub fn try_pop_u32(&mut self, mem: Mem<'_>) -> Option<u32> {
+        let next = self.0.checked_add(4)?;
+        if next > mem.len() {
+            return None;
+        }
+        let bytes = mem.sub32(self.0, 4).try_into().ok()?;
+        self.0 = next;
+        Some(u32::from_le_bytes(bytes))
+    }
+
     pub fn pop<'a, T: FromArg<'a>>(&mut self, mem: Mem<'a>) -> T {
         let value = T::from_stack(mem, self.0);
         self.0 += 4; // TODO: should expose stack_consumed for use here and switch to FromStack

@@ -16,6 +16,7 @@ mod state;
 mod timer;
 mod window;
 mod wndclass;
+mod wsprintf;
 
 pub use builtin::DLL;
 

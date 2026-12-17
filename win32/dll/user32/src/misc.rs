@@ -1,9 +1,6 @@
 use memory::ExtensionsMut;
-use std::io::{Cursor, Write};
 use win32_system::System;
 use win32_winapi::{HMODULE, HWND, POINT, RECT, Str16, calling_convention::VarArgs};
-
-use crate::printf;
 
 pub type HINSTANCE = HMODULE;
 pub type HMONITOR = u32;
@@ -139,21 +136,14 @@ pub fn GetSysColor(sys: &dyn System, nIndex: i32) -> u32 {
 }
 
 #[win32_derive::dllexport(cdecl)]
-pub fn wsprintfA(sys: &mut dyn System, buf: u32, fmt: Option<&str>, args: VarArgs) -> u32 {
-    // The output buffer size is unspecified (eek) but is maximum 1024.
-    const BUF_LEN: u32 = 1024;
-    let mem = sys.mem();
-    let buf = mem.sub32_mut(buf, BUF_LEN);
-
-    let mut out = Cursor::new(buf);
-    printf::printf(&mut out, fmt.unwrap(), args, mem).unwrap();
-    out.write(&[0]).unwrap();
-
-    // let len = out.position() as usize;
-    // let buf = &out.into_inner()[..len];
-    // log::info!("=> {}", std::str::from_utf8(buf).unwrap());
-    // len as u32 - 1
-    out.position() as u32 - 1
+pub fn wsprintfA(sys: &mut dyn System, buf: u32, fmt: u32, args: VarArgs) -> u32 {
+    match crate::wsprintf::write(sys.mem(), buf, fmt, args) {
+        Some(length) => length,
+        None => {
+            sys.set_last_error(win32_winapi::ERROR::INVALID_PARAMETER);
+            0
+        }
+    }
 }
 
 #[win32_derive::dllexport(cdecl)]
