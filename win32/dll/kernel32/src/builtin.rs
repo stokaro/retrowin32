@@ -346,12 +346,11 @@ mod wrappers {
         unsafe {
             let mem = sys.mem().detach();
             let hFile = <HFILE>::from_stack(mem, stack_args + 0u32);
-            let lpFileMappingAttributes =
-                <Option<&mut SECURITY_ATTRIBUTES>>::from_stack(mem, stack_args + 4u32);
+            let lpFileMappingAttributes = <u32>::from_stack(mem, stack_args + 4u32);
             let flProtect = <u32>::from_stack(mem, stack_args + 8u32);
             let dwMaximumSizeHigh = <u32>::from_stack(mem, stack_args + 12u32);
             let dwMaximumSizeLow = <u32>::from_stack(mem, stack_args + 16u32);
-            let lpName = <Option<&str>>::from_stack(mem, stack_args + 20u32);
+            let lpName = <u32>::from_stack(mem, stack_args + 20u32);
             let __trace_record = if trace::enabled("kernel32/file/mapping") {
                 trace::Record::new(
                     kernel32::file::mapping::CreateFileMappingA_pos,
@@ -4655,6 +4654,46 @@ mod wrappers {
             result.into()
         }
     }
+    pub unsafe fn MapViewOfFile(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
+        use kernel32::file::mapping::*;
+        unsafe {
+            let mem = sys.mem().detach();
+            let hFileMappingObject = <HANDLE<()>>::from_stack(mem, stack_args + 0u32);
+            let dwDesiredAccess = <u32>::from_stack(mem, stack_args + 4u32);
+            let dwFileOffsetHigh = <u32>::from_stack(mem, stack_args + 8u32);
+            let dwFileOffsetLow = <u32>::from_stack(mem, stack_args + 12u32);
+            let dwNumberOfBytesToMap = <u32>::from_stack(mem, stack_args + 16u32);
+            let __trace_record = if trace::enabled("kernel32/file/mapping") {
+                trace::Record::new(
+                    kernel32::file::mapping::MapViewOfFile_pos,
+                    "kernel32/file/mapping",
+                    "MapViewOfFile",
+                    &[
+                        ("hFileMappingObject", &hFileMappingObject),
+                        ("dwDesiredAccess", &dwDesiredAccess),
+                        ("dwFileOffsetHigh", &dwFileOffsetHigh),
+                        ("dwFileOffsetLow", &dwFileOffsetLow),
+                        ("dwNumberOfBytesToMap", &dwNumberOfBytesToMap),
+                    ],
+                )
+                .enter()
+            } else {
+                None
+            };
+            let result = kernel32::file::mapping::MapViewOfFile(
+                sys,
+                hFileMappingObject,
+                dwDesiredAccess,
+                dwFileOffsetHigh,
+                dwFileOffsetLow,
+                dwNumberOfBytesToMap,
+            );
+            if let Some(mut __trace_record) = __trace_record {
+                __trace_record.exit(&result);
+            }
+            result.into()
+        }
+    }
     pub unsafe fn MoveFileA(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
         use kernel32::file::fs::*;
         unsafe {
@@ -6266,6 +6305,29 @@ mod wrappers {
             result.into()
         }
     }
+    pub unsafe fn UnmapViewOfFile(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
+        use kernel32::file::mapping::*;
+        unsafe {
+            let mem = sys.mem().detach();
+            let lpBaseAddress = <u32>::from_stack(mem, stack_args + 0u32);
+            let __trace_record = if trace::enabled("kernel32/file/mapping") {
+                trace::Record::new(
+                    kernel32::file::mapping::UnmapViewOfFile_pos,
+                    "kernel32/file/mapping",
+                    "UnmapViewOfFile",
+                    &[("lpBaseAddress", &lpBaseAddress)],
+                )
+                .enter()
+            } else {
+                None
+            };
+            let result = kernel32::file::mapping::UnmapViewOfFile(sys, lpBaseAddress);
+            if let Some(mut __trace_record) = __trace_record {
+                __trace_record.exit(&result);
+            }
+            result.into()
+        }
+    }
     pub unsafe fn VirtualAlloc(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
         use kernel32::memory::*;
         unsafe {
@@ -7239,7 +7301,7 @@ mod wrappers {
         }
     }
 }
-const SHIMS: [Shim; 260usize] = [
+const SHIMS: [Shim; 262usize] = [
     Shim {
         name: "AcquireSRWLockExclusive",
         func: Handler::Sync(wrappers::AcquireSRWLockExclusive),
@@ -7917,6 +7979,10 @@ const SHIMS: [Shim; 260usize] = [
         func: Handler::Sync(wrappers::LockResource),
     },
     Shim {
+        name: "MapViewOfFile",
+        func: Handler::Sync(wrappers::MapViewOfFile),
+    },
+    Shim {
         name: "MoveFileA",
         func: Handler::Sync(wrappers::MoveFileA),
     },
@@ -8151,6 +8217,10 @@ const SHIMS: [Shim; 260usize] = [
     Shim {
         name: "UnlockFile",
         func: Handler::Sync(wrappers::UnlockFile),
+    },
+    Shim {
+        name: "UnmapViewOfFile",
+        func: Handler::Sync(wrappers::UnmapViewOfFile),
     },
     Shim {
         name: "VirtualAlloc",

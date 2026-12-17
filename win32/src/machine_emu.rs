@@ -11,7 +11,11 @@ use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
 };
-use win32_system::{dll::Handler, host, memory::Memory};
+use win32_system::{
+    dll::Handler,
+    host,
+    memory::{FileMappingLimits, Memory},
+};
 use win32_winapi::calling_convention::ABIReturn;
 
 const PAGE_SIZE: usize = 4096;
@@ -29,7 +33,10 @@ pub struct MachineLimits {
     pub instructions: Option<usize>,
     pub host_calls: Option<usize>,
     /// Bytes touched by x86 string instructions, including every REP iteration.
+    /// OS services such as `MapViewOfFile` charge their copies here as well.
     pub bulk_memory_bytes: Option<usize>,
+    /// Bounds on unnamed file views. See [`FileMappingLimits`].
+    pub file_mappings: FileMappingLimits,
 }
 
 /// A checked view of one call made by the guest.
@@ -202,6 +209,7 @@ impl Default for MachineLimits {
             instructions: None,
             host_calls: None,
             bulk_memory_bytes: None,
+            file_mappings: FileMappingLimits::DEFAULT,
         }
     }
 }
@@ -1211,6 +1219,27 @@ mod tests {
     use win32_winapi::HMODULE;
     use x86::Register;
 
+    mod file_views;
+    mod formatted_output;
+
+    fn call_shim(machine: &mut Machine, shim: &'static Shim, args: &[u32]) -> u32 {
+        let address = 0x20_000;
+        machine.emu.shims.register(address, Ok(shim));
+        for (index, value) in args.iter().enumerate() {
+            machine
+                .mem()
+                .put_pod::<u32>(0x1_0008 + index as u32 * 4, *value);
+        }
+        prime_syscall(machine, address);
+        assert!(machine.run());
+        let cpu = machine.emu.x86.cpu_mut();
+        let value = cpu.regs.get32(Register::EAX);
+        if matches!(cpu.state, x86::CPUState::Running) {
+            cpu.state = x86::CPUState::Free;
+        }
+        value
+    }
+
     unsafe fn test_shim(_sys: &mut dyn System, _stack_args: u32) -> ABIReturn {
         42u32.into()
     }
@@ -1430,6 +1459,70 @@ mod tests {
     }
 
     #[test]
+    fn is_bad_code_ptr_checks_guest_read_access() {
+        let mut machine =
+            Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        let base = machine.allocate_guest_mapping(4096).unwrap();
+        let shim = kernel32::DLL
+            .shims
+            .iter()
+            .find(|shim| shim.name == "IsBadCodePtr")
+            .unwrap();
+        machine.emu.shims.register(0x20_000, Ok(shim));
+        for (addr, bad) in [
+            (0, true),
+            (0xffff, true),
+            (base, false),
+            (base + 4095, false),
+            (base + 4096, true),
+            (machine.memory.len(), true),
+            (u32::MAX, true),
+        ] {
+            machine.memory.mem().put_pod::<u32>(0x1_0008, addr);
+            prime_syscall(&mut machine, 0x20_000);
+            assert!(machine.run());
+            assert_eq!(
+                machine.emu.x86.cpu().regs.get32(Register::EAX) != 0,
+                bad,
+                "{addr:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn is_bad_read_ptr_checks_every_byte_in_the_range() {
+        let mut machine =
+            Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        let base = machine.allocate_guest_mapping(4096).unwrap();
+        let shim = kernel32::DLL
+            .shims
+            .iter()
+            .find(|shim| shim.name == "IsBadReadPtr")
+            .unwrap();
+        machine.emu.shims.register(0x20_000, Ok(shim));
+        for (addr, size, bad) in [
+            (0, 0, false),
+            (0, 1, true),
+            (base, 4096, false),
+            (base + 4095, 2, true),
+            (base + 4096, 0, false),
+            (base, u32::MAX, true),
+        ] {
+            machine.memory.mem().put_pod::<u32>(0x1_0008, addr);
+            machine.memory.mem().put_pod::<u32>(0x1_000c, size);
+            prime_syscall(&mut machine, 0x20_000);
+            assert!(machine.run());
+            assert_eq!(
+                machine.emu.x86.cpu().regs.get32(Register::EAX) != 0,
+                bad,
+                "{addr:#x} + {size:#x}"
+            );
+        }
+    }
+
+    #[test]
     fn machine_limits_reject_unbounded_memory_shapes() {
         for memory_bytes in [
             MIN_GUEST_MEMORY_BYTES - 1,
@@ -1451,6 +1544,7 @@ mod tests {
             instructions: Some(5_000_000),
             host_calls: Some(4096),
             bulk_memory_bytes: Some(64 << 20),
+            file_mappings: FileMappingLimits::DEFAULT,
         };
 
         assert_eq!(limits.validate().unwrap(), limits);
@@ -1500,6 +1594,7 @@ mod tests {
             instructions: Some(3),
             host_calls: None,
             bulk_memory_bytes: None,
+            file_mappings: FileMappingLimits::DEFAULT,
         };
         let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
         machine
@@ -1532,6 +1627,7 @@ mod tests {
             instructions: Some(300),
             host_calls: None,
             bulk_memory_bytes: None,
+            file_mappings: FileMappingLimits::DEFAULT,
         };
         let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
         let cpu = machine.emu.x86.new_cpu();
@@ -1557,6 +1653,7 @@ mod tests {
             instructions: Some(100),
             host_calls: None,
             bulk_memory_bytes: Some(16),
+            file_mappings: FileMappingLimits::DEFAULT,
         };
         let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
         machine
@@ -1593,6 +1690,7 @@ mod tests {
             instructions: None,
             host_calls: Some(0),
             bulk_memory_bytes: None,
+            file_mappings: FileMappingLimits::DEFAULT,
         };
         let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
         machine.emu.x86.new_cpu().state = x86::CPUState::SysCall;
@@ -2343,6 +2441,7 @@ mod tests {
             instructions: Some(100),
             host_calls: Some(1),
             bulk_memory_bytes: None,
+            file_mappings: FileMappingLimits::DEFAULT,
         };
         let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
         machine.prepare_process("probe.exe".into()).unwrap();
@@ -2645,6 +2744,7 @@ mod tests {
             instructions: Some(1_000),
             host_calls: Some(2),
             bulk_memory_bytes: None,
+            file_mappings: FileMappingLimits::DEFAULT,
         };
         let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
         machine.prepare_process("probe.exe".into()).unwrap();
@@ -2676,6 +2776,7 @@ mod tests {
             instructions: Some(1_000),
             host_calls: Some(2),
             bulk_memory_bytes: None,
+            file_mappings: FileMappingLimits::DEFAULT,
         };
         let mut machine = Machine::with_limits(Box::new(NoHost::default()), limits).unwrap();
         machine.prepare_process("probe.exe".into()).unwrap();
@@ -2717,6 +2818,7 @@ mod tests {
                 instructions: Some(100),
                 host_calls: Some(1),
                 bulk_memory_bytes: None,
+                file_mappings: FileMappingLimits::DEFAULT,
             },
         )
         .unwrap();
@@ -2754,6 +2856,7 @@ mod tests {
                 instructions: Some(50_000),
                 host_calls: Some(16),
                 bulk_memory_bytes: None,
+                file_mappings: FileMappingLimits::DEFAULT,
             },
         )
         .unwrap();
@@ -2853,6 +2956,7 @@ mod tests {
                 instructions: Some(50_000),
                 host_calls: Some(16),
                 bulk_memory_bytes: None,
+                file_mappings: FileMappingLimits::DEFAULT,
             },
         )
         .unwrap();

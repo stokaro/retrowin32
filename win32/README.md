@@ -34,6 +34,44 @@ using the host's OEM code page. Invalid handles, pointers, and source regions
 fail without changing the buffer. This models console state for embedders; the
 embedding host decides how to present the screen.
 
+[`IsBadCodePtr`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-isbadcodeptr)
+checks whether one byte is readable at the supplied guest address.
+[`IsBadReadPtr`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-isbadreadptr)
+checks every region spanned by the buffer and accepts empty ranges. Both use the
+image-section protections and private mappings reported by `VirtualQuery`.
+Nonempty reads fail in the low reservation, unmapped space, inaccessible
+sections or outside the backing store. Neither probe can certify a callable
+function or track later changes to the mapping.
+
+`CreateFileMappingA`, `MapViewOfFile` and `UnmapViewOfFile` support unnamed,
+fixed-length views of an open file whose host implements `host::File::mapping`.
+The host decides which files may be mapped and with which access. A view copies
+the bytes into a fresh guest region aligned to 64 KiB, and a writable view
+writes back only its own range when it is unmapped. A view stays valid after
+both the file and the section handles are closed. Named and pagefile-backed
+sections, misaligned offsets and a second concurrent view of one section fail
+with a Win32 error, because the copy model cannot keep two views coherent. A
+failed read or write leaves the guest address space and the file unchanged.
+
+`MachineLimits::file_mappings` bounds this emulation with a `FileMappingLimits`
+value. `view_bytes` caps the size of one view before page rounding (default 32
+MiB), `sections` caps the open section handles (default 256) and `views` caps
+the views mapped at the same time (default 256). Set a field to `None` to
+disable that bound. A call that exceeds a bound returns
+`ERROR_NOT_ENOUGH_MEMORY`. The other limits always apply: a view needs enough
+free guest address space, and both the copy into the view and the clearing of
+its pages are charged to `bulk_memory_bytes` through
+`System::charge_bulk_memory`. Other `System` implementations get the defaults
+unless they override `System::file_mapping_limits`.
+
+`wsprintfA` formats into a private buffer of at most 1024 bytes, including the
+terminator, and copies only a complete result to the guest. It supports the
+`%s`, `%c`, `%d`, `%i`, `%u`, `%x` and `%X` conversions with the `-`, `#` and
+`0` flags, width, precision and the `l` size prefix on integers. Strings and the
+format may contain any byte value. Every variadic slot is checked against guest
+memory. Other conversions, unreadable arguments and results that do not fit
+return 0 with `ERROR_INVALID_PARAMETER` and leave the destination unchanged.
+
 `WriteConsoleInputA` validates the standard input handle and a bounded x86
 `INPUT_RECORD` array before passing its 20-byte records to
 `Host::write_console_input`. The host decides whether and where to queue the

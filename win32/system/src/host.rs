@@ -65,6 +65,21 @@ pub trait File: std::io::Read + std::io::Write + std::io::Seek {
     fn set_times(&self, _times: FileTimeChanges) -> Result<(), ERROR> {
         Err(ERROR::NOT_SUPPORTED)
     }
+    /// Opt in to unnamed views of this open file. Check the original access
+    /// rights and any host restrictions before lending the backing storage.
+    /// A view can outlive both the file and section handles.
+    fn mapping(&self, _writable: bool) -> Result<Box<dyn FileMapping>, ERROR> {
+        Err(ERROR::NOT_SUPPORTED)
+    }
+}
+
+/// Positional I/O for fixed-length views. A successful operation transfers
+/// the entire slice without changing the open file's cursor.
+pub trait FileMapping {
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> Result<(), ERROR>;
+    fn write_at(&self, _offset: u64, _buffer: &[u8]) -> Result<(), ERROR> {
+        Err(ERROR::ACCESS_DENIED)
+    }
 }
 
 pub trait ReadDir {

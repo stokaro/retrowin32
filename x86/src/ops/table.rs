@@ -262,6 +262,7 @@ const OP_TAB: [Option<OpImp>; 2553] = {
     tab[iced_x86::Code::Adc_r32_rm32 as usize] = Some(adc_rm32_rm32);
     tab[iced_x86::Code::Adc_rm32_imm32 as usize] = Some(adc_rm32_imm32);
     tab[iced_x86::Code::Adc_rm32_imm8 as usize] = Some(adc_rm32_imm8);
+    tab[iced_x86::Code::Adc_r16_rm16 as usize] = Some(adc_r16_rm16);
     tab[iced_x86::Code::Adc_rm16_imm8 as usize] = Some(adc_rm16_imm8);
     tab[iced_x86::Code::Adc_rm8_r8 as usize] = Some(adc_rm8_rm8);
     tab[iced_x86::Code::Adc_r8_rm8 as usize] = Some(adc_rm8_rm8);
@@ -649,6 +650,35 @@ mod tests {
         assert_eq!(cpu.regs.get8(Register::AL), 0xF8);
         assert!(cpu.flags.contains(Flags::SF));
         assert!(!cpu.flags.intersects(Flags::CF | Flags::ZF | Flags::OF));
+    }
+
+    #[test]
+    fn adc_r16_rm16_reads_a_word_and_preserves_the_upper_register() {
+        // adc ax,[ebx + esi*2 + 4]
+        let bytes = [0x66, 0x13, 0x44, 0x73, 0x04];
+        let mut decoder = Decoder::with_ip(32, &bytes, 0, DecoderOptions::NONE);
+        let operation = decode(&decoder.decode()).expect("adc r16,r/m16");
+        let mut cpu = CPU::default();
+        cpu.regs.set32(Register::EBX, 2);
+        cpu.regs.set32(Register::ESI, 1);
+        let memory = [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 7, 9];
+        cpu.regs.set32(Register::EAX, 0xabcd_fffe);
+        cpu.flags.insert(Flags::CF);
+        operation.execute(&mut cpu, Mem::from_slice(&memory));
+        assert_eq!(cpu.regs.get32(Register::EAX), 0xabcd_0000);
+        assert!(cpu.flags.contains(Flags::CF | Flags::ZF | Flags::PF));
+        assert!(!cpu.flags.intersects(Flags::SF | Flags::OF));
+
+        // adc ax,cx without an incoming carry
+        let mut decoder = Decoder::with_ip(32, &[0x66, 0x13, 0xc1], 0, DecoderOptions::NONE);
+        let operation = decode(&decoder.decode()).unwrap();
+        cpu.regs.set32(Register::EAX, 0xabcd_7fff);
+        cpu.regs.set32(Register::ECX, 1);
+        cpu.flags.remove(Flags::CF);
+        operation.execute(&mut cpu, Mem::from_slice(&memory));
+        assert_eq!(cpu.regs.get32(Register::EAX), 0xabcd_8000);
+        assert!(cpu.flags.contains(Flags::OF | Flags::SF));
+        assert!(!cpu.flags.intersects(Flags::CF | Flags::ZF));
     }
 
     #[test]

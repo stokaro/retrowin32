@@ -14,6 +14,35 @@ pub fn align_to(n: u32, align: usize) -> u32 {
     (n + add) & !add
 }
 
+/// Bounds on the unnamed file views created by `CreateFileMappingA` and
+/// `MapViewOfFile`. `None` disables a bound.
+///
+/// Disabling a bound does not lift the others. Every view still needs free
+/// guest address space, and its copy is charged to the bulk memory budget.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FileMappingLimits {
+    /// The largest view in bytes, before rounding up to whole pages.
+    pub view_bytes: Option<u32>,
+    /// Section handles that may be open at the same time.
+    pub sections: Option<usize>,
+    /// Views that may be mapped at the same time.
+    pub views: Option<usize>,
+}
+
+impl FileMappingLimits {
+    pub const DEFAULT: Self = Self {
+        view_bytes: Some(32 << 20),
+        sections: Some(256),
+        views: Some(256),
+    };
+}
+
+impl Default for FileMappingLimits {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 pub fn round_up_to_page_granularity(size: u32) -> u32 {
     size + (0x1000 - 1) & !(0x1000 - 1)
 }
@@ -114,6 +143,21 @@ impl Mappings {
 
     pub fn vec(&self) -> &Vec<Mapping> {
         &self.0
+    }
+
+    /// Remove one complete allocation after its owner has validated the base.
+    pub fn release(&mut self, addr: u32, size: u32) -> bool {
+        if addr < LOWEST_ADDRESS {
+            return false;
+        }
+        let Ok(pos) = self.0.binary_search_by_key(&addr, |m| m.addr) else {
+            return false;
+        };
+        if self.0[pos].size != size || self.0[pos].module.is_some() {
+            return false;
+        }
+        self.0.remove(pos);
+        true
     }
 
     pub fn grow(&mut self, addr: u32, min_growth: u32) -> u32 {

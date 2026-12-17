@@ -118,6 +118,17 @@ pub fn adc_rm32_imm32(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
 }
 
 /// adc: Add With Carry
+pub fn adc_r16_rm16(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
+    let source = op1_rm16(cpu, mem, instr);
+    if matches!(cpu.state, crate::CPUState::Error(_)) {
+        return;
+    }
+    let carry = u16::from(cpu.flags.contains(Flags::CF));
+    let dest = cpu.regs.get16_mut(instr.op0_register());
+    *dest = addc(*dest, source, carry, &mut cpu.flags);
+}
+
+/// adc: Add With Carry
 pub fn adc_rm16_imm8(cpu: &mut CPU, mem: Mem, instr: &Instruction) {
     let y = instr.immediate8to16() as u16;
     let carry = cpu.flags.contains(Flags::CF);

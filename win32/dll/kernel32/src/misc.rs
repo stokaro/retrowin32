@@ -275,7 +275,8 @@ pub fn FormatMessageW(
 
 #[win32_derive::dllexport]
 pub fn CloseHandle(sys: &dyn System, hObject: HFILE) -> bool {
-    if file::get_state(sys).files.remove(hObject).is_none() {
+    let mut state = file::get_state(sys);
+    if state.files.remove(hObject).is_none() && !state.mappings.close(hObject) {
         log::debug!("CloseHandle({hObject:?}): unknown handle");
         sys.set_last_error(ERROR::INVALID_HANDLE);
         return false;

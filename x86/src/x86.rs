@@ -68,7 +68,7 @@ impl CPU {
         self.state = CPUState::Error(msg);
     }
 
-    pub(crate) fn charge_bulk_memory(&mut self, bytes: usize) -> bool {
+    pub fn charge_bulk_memory(&mut self, bytes: usize) -> bool {
         let budget = self.work.get();
         if budget.limit.is_none() {
             return true;

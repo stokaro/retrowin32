@@ -466,6 +466,48 @@ mod virtual_query_tests {
         assert_eq!(private.Type, MEM_PRIVATE);
         assert!(query_region(&mappings, 0x40000, 0x40000).is_none());
     }
+
+    #[test]
+    fn code_pointer_probe_requires_readable_memory_not_executable_memory() {
+        let mappings = [
+            mapping(
+                0x10000,
+                0x1000,
+                Some("probe.exe"),
+                pe::IMAGE_SCN::MEM_EXECUTE,
+            ),
+            mapping(0x11000, 0x1000, Some("probe.exe"), pe::IMAGE_SCN::MEM_READ),
+            mapping(0x12000, 0x1000, Some("probe.exe"), pe::IMAGE_SCN::empty()),
+            mapping(0x14000, 0x1000, None, pe::IMAGE_SCN::empty()),
+        ];
+        let readable = |addr| readable_range(&mappings, 0x14800, addr, 1);
+        assert!(!readable(0x10000));
+        assert!(readable(0x11000));
+        assert!(readable(0x11fff));
+        assert!(!readable(0x12000));
+        assert!(!readable(0x13000));
+        assert!(readable(0x147ff));
+        assert!(!readable(0x14800));
+    }
+
+    #[test]
+    fn reads_require_contiguous_readable_sections_within_the_backing_store() {
+        let mappings = [
+            mapping(0x10000, 0x1000, None, pe::IMAGE_SCN::empty()),
+            mapping(0x11000, 0x1000, Some("probe.exe"), pe::IMAGE_SCN::MEM_READ),
+            mapping(0x12000, 0x1000, Some("probe.exe"), pe::IMAGE_SCN::empty()),
+            mapping(0x14000, 0x1000, None, pe::IMAGE_SCN::empty()),
+            mapping(0x16000, 0x1000, None, pe::IMAGE_SCN::empty()),
+        ];
+        let readable = |addr, len| readable_range(&mappings, 0x16800, addr, len);
+        assert!(readable(u32::MAX, 0));
+        assert!(readable(0x10fff, 0x1001));
+        assert!(!readable(0x10fff, 0x1002));
+        assert!(!readable(0x14fff, 0x1002));
+        assert!(readable(0x16000, 0x800));
+        assert!(!readable(0x16000, 0x801));
+        assert!(!readable(0x16000, u32::MAX));
+    }
 }
 
 #[win32_derive::dllexport]
@@ -475,7 +517,8 @@ pub fn VirtualFree(sys: &dyn System, lpAddress: u32, dwSize: u32, dwFreeType: u3
 
 #[win32_derive::dllexport]
 pub fn IsBadReadPtr(sys: &dyn System, lp: u32, ucb: u32) -> bool {
-    false // all pointers are valid
+    let memory = sys.memory();
+    !readable_range(memory.mappings.vec(), memory.len(), lp, ucb)
 }
 
 #[win32_derive::dllexport]
@@ -483,9 +526,50 @@ pub fn IsBadWritePtr(sys: &dyn System, lp: u32, ucb: u32) -> bool {
     false // all pointers are valid
 }
 
+fn readable_range(mappings: &[Mapping], backing_len: u32, mut addr: u32, len: u32) -> bool {
+    if len == 0 {
+        return true;
+    }
+    let Some(end) = addr.checked_add(len) else {
+        return false;
+    };
+    if addr < win32_system::memory::LOWEST_ADDRESS || end > backing_len {
+        return false;
+    }
+    // Mappings are sorted and disjoint. Check each region once, including
+    // sections between the first and last byte of a spanning request.
+    let start = mappings
+        .partition_point(|m| m.addr <= addr)
+        .saturating_sub(1);
+    for mapping in &mappings[start..] {
+        let Some(next) = mapping.addr.checked_add(mapping.size) else {
+            return false;
+        };
+        let protection = mapping_protection(mapping);
+        if addr < mapping.addr
+            || addr >= next
+            || protection == PAGE::NOACCESS.bits()
+            || protection == PAGE::EXECUTE.bits()
+        {
+            return false;
+        }
+        if next >= end {
+            return true;
+        }
+        addr = next;
+    }
+    false
+}
+
+// IsBadCodePtr checks read access to a single byte. It does not validate
+// instructions or require that the page have execute permission.
 #[win32_derive::dllexport]
 pub fn IsBadCodePtr(sys: &dyn System, lpfn: u32) -> bool {
-    false // all pointers are valid
+    let invalid = IsBadReadPtr(sys, lpfn, 1);
+    if invalid {
+        sys.set_last_error(ERROR::INVALID_ACCESS);
+    }
+    invalid
 }
 
 bitflags! {

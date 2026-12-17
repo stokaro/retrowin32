@@ -4331,7 +4331,7 @@ mod wrappers {
         unsafe {
             let mem = sys.mem().detach();
             let buf = <u32>::from_stack(mem, stack_args + 0u32);
-            let fmt = <Option<&str>>::from_stack(mem, stack_args + 4u32);
+            let fmt = <u32>::from_stack(mem, stack_args + 4u32);
             let args = <VarArgs>::from_stack(mem, stack_args + 8u32);
             let __trace_record = if trace::enabled("user32/misc") {
                 trace::Record::new(

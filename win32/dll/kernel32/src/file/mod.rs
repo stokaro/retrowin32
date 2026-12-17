@@ -17,6 +17,7 @@ use win32_winapi::Handles;
 #[derive(Default)]
 pub struct State {
     pub files: Handles<HFILE, Box<dyn host::File>>,
+    pub(crate) mappings: mapping::FileMappings,
 }
 
 #[inline]
