@@ -52,9 +52,17 @@ pub struct CPU {
 
     /// If eip==MAGIC_ADDR, then the next step is to poll a future rather than
     /// executing a basic block.  The future result sets the next eip.
-    futures: Vec<BoxFuture<u32>>,
+    futures: Vec<PendingCall>,
 
     work: Rc<Cell<WorkBudget>>,
+}
+
+/// A host call that is waiting for the guest, and the guest stack pointer
+/// when the call began. Everything the call pushes on the guest stack lies
+/// below that address.
+struct PendingCall {
+    esp: u32,
+    future: BoxFuture<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -155,16 +163,34 @@ impl CPU {
     /// Set up the CPU such that we are making an x86->async call, enqueuing a Future
     /// that is polled the next time the CPU executes.
     pub fn call_async(&mut self, future: BoxFuture<u32>) {
+        let esp = self.regs.get32(Register::ESP);
+        self.drop_abandoned_calls(esp);
         self.regs.eip = MAGIC_ADDR;
-        self.futures.push(future);
+        self.futures.push(PendingCall { esp, future });
+    }
+
+    /// Guest code can leave a host call without returning to it. For example,
+    /// an exception handler called during `RaiseException` may jump to a catch
+    /// block in an outer frame. Each pending call waits for a guest call made
+    /// below the stack pointer it started with, so a guest running above that
+    /// address has abandoned it. Drop such calls so that the call that the
+    /// guest does return to can finish.
+    fn drop_abandoned_calls(&mut self, esp: u32) {
+        while self.futures.last().is_some_and(|call| call.esp < esp) {
+            self.futures.pop();
+        }
     }
 
     fn async_executor(&mut self) {
-        let future = self.futures.last_mut().unwrap();
+        self.drop_abandoned_calls(self.regs.get32(Register::ESP));
+        let Some(call) = self.futures.last_mut() else {
+            self.err("guest returned to the host with no pending host call".into());
+            return;
+        };
         // TODO: we don't use the waker at all.  Rust doesn't like us passing a random null pointer
         // here but it seems like nothing accesses it(?).
         let mut context = Context::from_waker(futures::task::noop_waker_ref());
-        let poll = future.as_mut().poll(&mut context);
+        let poll = call.future.as_mut().poll(&mut context);
         match poll {
             Poll::Ready(eip) => {
                 self.futures.pop();
@@ -224,8 +250,12 @@ impl Future for X86Future {
         let cpu = self.cpu;
         let cpu = unsafe { &mut *cpu };
         let current_esp = cpu.regs.get32(Register::ESP);
+        // A caller-cleanup call also accepts a callee that removed its own
+        // arguments, as Windows does when it calls an exception handler.
         let completed = match self.caller_cleanup {
-            Some(argument_bytes) => current_esp.checked_add(argument_bytes) == Some(self.esp),
+            Some(argument_bytes) => {
+                current_esp == self.esp || current_esp.checked_add(argument_bytes) == Some(self.esp)
+            }
             None => current_esp == self.esp,
         };
         if completed {

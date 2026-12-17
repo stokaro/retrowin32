@@ -108,6 +108,38 @@ impl System for Machine {
         Box::pin(self.call_x86(func, args))
     }
 
+    #[cfg(feature = "x86-emu")]
+    fn call_x86_cdecl(
+        &mut self,
+        func: u32,
+        args: Vec<u32>,
+    ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = u32> + '_>>> {
+        Some(Box::pin(Machine::call_x86_cdecl(self, func, args)))
+    }
+
+    #[cfg(feature = "x86-emu")]
+    fn x86_registers(&self) -> Option<win32_system::X86Registers> {
+        self.context_registers()
+    }
+
+    #[cfg(feature = "x86-emu")]
+    fn set_x86_registers(&mut self, registers: &win32_system::X86Registers) -> bool {
+        self.set_context_registers(registers)
+    }
+
+    fn stop_unsupported(&mut self, message: String) {
+        #[cfg(feature = "x86-emu")]
+        {
+            self.stop_with_error(message);
+        }
+        #[cfg(not(feature = "x86-emu"))]
+        {
+            log::error!("{message}");
+            // STATUS_NOT_IMPLEMENTED
+            Machine::exit(self, 0xC000_0002);
+        }
+    }
+
     fn new_thread(&mut self, new_cpu: bool, stack_size: u32, start_addr: u32, args: &[u32]) -> u32 {
         Machine::new_thread_impl(self, new_cpu, stack_size, start_addr, args)
     }
