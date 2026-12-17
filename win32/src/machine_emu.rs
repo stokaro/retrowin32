@@ -1211,6 +1211,26 @@ mod tests {
     use win32_winapi::HMODULE;
     use x86::Register;
 
+    mod file_views;
+
+    fn call_shim(machine: &mut Machine, shim: &'static Shim, args: &[u32]) -> u32 {
+        let address = 0x20_000;
+        machine.emu.shims.register(address, Ok(shim));
+        for (index, value) in args.iter().enumerate() {
+            machine
+                .mem()
+                .put_pod::<u32>(0x1_0008 + index as u32 * 4, *value);
+        }
+        prime_syscall(machine, address);
+        assert!(machine.run());
+        let cpu = machine.emu.x86.cpu_mut();
+        let value = cpu.regs.get32(Register::EAX);
+        if matches!(cpu.state, x86::CPUState::Running) {
+            cpu.state = x86::CPUState::Free;
+        }
+        value
+    }
+
     unsafe fn test_shim(_sys: &mut dyn System, _stack_args: u32) -> ABIReturn {
         42u32.into()
     }

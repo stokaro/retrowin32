@@ -73,6 +73,18 @@ impl System for Machine {
         &mut self.memory
     }
 
+    fn charge_bulk_memory(&mut self, bytes: usize) -> bool {
+        #[cfg(feature = "x86-emu")]
+        {
+            self.emu.x86.cpu_mut().charge_bulk_memory(bytes)
+        }
+        #[cfg(not(feature = "x86-emu"))]
+        {
+            let _ = bytes;
+            true
+        }
+    }
+
     fn host(&self) -> &dyn host::Host {
         self.host.as_ref()
     }

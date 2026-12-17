@@ -21,6 +21,9 @@ pub enum ERROR {
     INSUFFICIENT_BUFFER = 122,
     MOD_NOT_FOUND = 126,
     ALREADY_EXISTS = 183,
+    INVALID_ADDRESS = 487,
+    FILE_INVALID = 1006,
+    MAPPED_ALIGNMENT = 1132,
 }
 
 impl From<std::io::Error> for ERROR {

@@ -116,6 +116,21 @@ impl Mappings {
         &self.0
     }
 
+    /// Remove one complete allocation after its owner has validated the base.
+    pub fn release(&mut self, addr: u32, size: u32) -> bool {
+        if addr < LOWEST_ADDRESS {
+            return false;
+        }
+        let Ok(pos) = self.0.binary_search_by_key(&addr, |m| m.addr) else {
+            return false;
+        };
+        if self.0[pos].size != size || self.0[pos].module.is_some() {
+            return false;
+        }
+        self.0.remove(pos);
+        true
+    }
+
     pub fn grow(&mut self, addr: u32, min_growth: u32) -> u32 {
         let pos = self.0.iter().position(|m| m.addr == addr).unwrap();
         let mapping = &self.0[pos];

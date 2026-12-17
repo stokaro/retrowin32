@@ -20,6 +20,9 @@ pub trait System {
     // TODO: this is ugly, and only needed in a few places, revisit.
     fn memory_mut(&mut self) -> &mut crate::memory::Memory;
 
+    /// Account for memory copied on behalf of a guest by an OS service.
+    fn charge_bulk_memory(&mut self, bytes: usize) -> bool;
+
     fn host(&self) -> &dyn host::Host;
 
     fn call_x86(&mut self, func: u32, args: Vec<u32>) -> Pin<Box<dyn Future<Output = u32> + '_>>;
