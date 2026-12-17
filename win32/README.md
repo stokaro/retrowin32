@@ -80,16 +80,15 @@ arguments or leave that to the caller. `ExceptionContinueSearch` moves to the
 next registration; `ExceptionContinueExecution` returns from `RaiseException`
 with the caller's registers restored. A handler may also leave without
 returning, as the MSVC C++ runtime does when it resumes in a catch block; the
-emulator then drops the host call that was waiting for it. `RtlUnwind` calls
-the handlers above its target frame with `EXCEPTION_UNWINDING` set, removes
-them from the chain and returns `ReturnValue` to its caller. An unhandled
-exception ends the process with the exception code; top-level filters and
-debuggers are not consulted. A noncontinuable exception that a handler
-continues, a changed `CONTEXT` on continuation, a collided unwind, an invalid
-registration record and more than 4096 handlers in one pass stop the guest
-with an error instead of raising a nested exception. Both services need a CPU
-backend that exposes registers through `System::x86_registers`; others stop
-with an error.
+emulator then drops the host call that was waiting for it. `RtlUnwind` calls the
+handlers above its target frame with `EXCEPTION_UNWINDING` set, removes them
+from the chain and returns `ReturnValue` to its caller. An unhandled exception
+ends the process with the exception code; top-level filters and debuggers are
+not consulted. A noncontinuable exception that a handler continues, a changed
+`CONTEXT` on continuation, a collided unwind, an invalid registration record and
+more than 4096 handlers in one pass stop the guest with an error instead of
+raising a nested exception. Both services need a CPU backend that exposes
+registers through `System::x86_registers`; others stop with an error.
 
 `WriteConsoleInputA` validates the standard input handle and a bounded x86
 `INPUT_RECORD` array before passing its 20-byte records to
