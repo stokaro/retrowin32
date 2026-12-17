@@ -72,6 +72,24 @@ format may contain any byte value. Every variadic slot is checked against guest
 memory. Other conversions, unreadable arguments and results that do not fit
 return 0 with `ERROR_INVALID_PARAMETER` and leave the destination unchanged.
 
+`RaiseException` dispatches through the guest's `fs:[0]` handler chain. It
+builds an `EXCEPTION_RECORD` with at most 15 parameters and the caller's
+`CONTEXT` on the guest stack, then calls each handler as
+`handler(record, frame, context, dispatcher)`. A handler may remove its own
+arguments or leave that to the caller. `ExceptionContinueSearch` moves to the
+next registration; `ExceptionContinueExecution` returns from `RaiseException`
+with the caller's registers restored. A handler may also leave without
+returning, as the MSVC C++ runtime does when it resumes in a catch block; the
+emulator then drops the host call that was waiting for it. `RtlUnwind` calls the
+handlers above its target frame with `EXCEPTION_UNWINDING` set, removes them
+from the chain and returns `ReturnValue` to its caller. An unhandled exception
+ends the process with the exception code; top-level filters and debuggers are
+not consulted. A noncontinuable exception that a handler continues, a changed
+`CONTEXT` on continuation, a collided unwind, an invalid registration record and
+more than 4096 handlers in one pass stop the guest with an error instead of
+raising a nested exception. Both services need a CPU backend that exposes
+registers through `System::x86_registers`; others stop with an error.
+
 `WriteConsoleInputA` validates the standard input handle and a bounded x86
 `INPUT_RECORD` array before passing its 20-byte records to
 `Host::write_console_input`. The host decides whether and where to queue the

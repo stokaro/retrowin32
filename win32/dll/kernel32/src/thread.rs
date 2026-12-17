@@ -73,13 +73,17 @@ pub struct Thread {
     pub terminated: Arc<Event>,
 }
 
+/// Handler of the registration record that ends each thread's exception
+/// chain. Exception dispatch stops there instead of calling it.
+pub const BASE_FRAME_HANDLER: u32 = 0xFF5E_5EFF;
+
 /// Set up TEB, PEB, and other process info.
 /// The FS register points at the TEB (thread info), which points at the PEB (process info).
 fn init_teb(peb_addr: u32, thread_id: u32, memory: &Memory) -> u32 {
     // SEH chain
     let seh_addr = memory.store(_EXCEPTION_REGISTRATION_RECORD {
         Prev: 0xFFFF_FFFF,
-        Handler: 0xFF5E_5EFF, // Hopefully easier to spot.
+        Handler: BASE_FRAME_HANDLER, // Hopefully easier to spot.
     });
 
     // TEB

@@ -5049,7 +5049,10 @@ mod wrappers {
             result.into()
         }
     }
-    pub unsafe fn RaiseException(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
+    pub unsafe fn RaiseException(
+        sys: &mut dyn System,
+        stack_args: u32,
+    ) -> ::std::pin::Pin<Box<dyn ::std::future::Future<Output = ABIReturn> + '_>> {
         use kernel32::misc::*;
         unsafe {
             let mem = sys.mem().detach();
@@ -5073,17 +5076,22 @@ mod wrappers {
             } else {
                 None
             };
-            let result = kernel32::misc::RaiseException(
-                sys,
-                dwExceptionCode,
-                dwExceptionFlags,
-                nNumberOfArguments,
-                lpArguments,
-            );
-            if let Some(mut __trace_record) = __trace_record {
-                __trace_record.exit(&result);
-            }
-            result.into()
+            let sys = sys as *mut dyn System;
+            Box::pin(async move {
+                let sys = &mut *sys;
+                let result = kernel32::misc::RaiseException(
+                    sys,
+                    dwExceptionCode,
+                    dwExceptionFlags,
+                    nNumberOfArguments,
+                    lpArguments,
+                )
+                .await;
+                if let Some(mut __trace_record) = __trace_record {
+                    __trace_record.exit(&result);
+                }
+                result.into()
+            })
         }
     }
     pub unsafe fn ReadConsoleA(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
@@ -5376,7 +5384,10 @@ mod wrappers {
             result.into()
         }
     }
-    pub unsafe fn RtlUnwind(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
+    pub unsafe fn RtlUnwind(
+        sys: &mut dyn System,
+        stack_args: u32,
+    ) -> ::std::pin::Pin<Box<dyn ::std::future::Future<Output = ABIReturn> + '_>> {
         use kernel32::misc::*;
         unsafe {
             let mem = sys.mem().detach();
@@ -5400,12 +5411,22 @@ mod wrappers {
             } else {
                 None
             };
-            let result =
-                kernel32::misc::RtlUnwind(sys, TargetFrame, TargetIp, ExceptionRecord, ReturnValue);
-            if let Some(mut __trace_record) = __trace_record {
-                __trace_record.exit(&result);
-            }
-            result.into()
+            let sys = sys as *mut dyn System;
+            Box::pin(async move {
+                let sys = &mut *sys;
+                let result = kernel32::misc::RtlUnwind(
+                    sys,
+                    TargetFrame,
+                    TargetIp,
+                    ExceptionRecord,
+                    ReturnValue,
+                )
+                .await;
+                if let Some(mut __trace_record) = __trace_record {
+                    __trace_record.exit(&result);
+                }
+                result.into()
+            })
         }
     }
     pub unsafe fn SetConsoleCtrlHandler(sys: &mut dyn System, stack_args: u32) -> ABIReturn {
@@ -8032,7 +8053,7 @@ const SHIMS: [Shim; 262usize] = [
     },
     Shim {
         name: "RaiseException",
-        func: Handler::Sync(wrappers::RaiseException),
+        func: Handler::Async(wrappers::RaiseException),
     },
     Shim {
         name: "ReadConsoleA",
@@ -8076,7 +8097,7 @@ const SHIMS: [Shim; 262usize] = [
     },
     Shim {
         name: "RtlUnwind",
-        func: Handler::Sync(wrappers::RtlUnwind),
+        func: Handler::Async(wrappers::RtlUnwind),
     },
     Shim {
         name: "SetConsoleCtrlHandler",

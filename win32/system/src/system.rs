@@ -8,6 +8,28 @@ use memory::Mem;
 use std::pin::Pin;
 use win32_winapi::{ERROR, HANDLE, HMODULE};
 
+/// Integer registers, flags and selectors of a guest thread, as a Win32
+/// `CONTEXT` records them.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct X86Registers {
+    pub eax: u32,
+    pub ecx: u32,
+    pub edx: u32,
+    pub ebx: u32,
+    pub esp: u32,
+    pub ebp: u32,
+    pub esi: u32,
+    pub edi: u32,
+    pub eip: u32,
+    pub eflags: u32,
+    pub cs: u16,
+    pub ss: u16,
+    pub ds: u16,
+    pub es: u16,
+    pub fs: u16,
+    pub gs: u16,
+}
+
 /// The interface for the system beneath all the Windows DLLs, providing the lowest-level
 /// functionality that the DLLs cannot implement themselves.  See discussion in win32/README.md.
 // TODO: this interface is a grab bag of goop, mostly whatever was needed to get the
@@ -32,6 +54,34 @@ pub trait System {
     fn host(&self) -> &dyn host::Host;
 
     fn call_x86(&mut self, func: u32, args: Vec<u32>) -> Pin<Box<dyn Future<Output = u32> + '_>>;
+
+    /// Call a guest function whose caller removes the arguments, such as an
+    /// exception handler. The call also completes when the function removes
+    /// them itself. `None` when the CPU backend cannot make this call.
+    fn call_x86_cdecl(
+        &mut self,
+        _func: u32,
+        _args: Vec<u32>,
+    ) -> Option<Pin<Box<dyn Future<Output = u32> + '_>>> {
+        None
+    }
+
+    /// Registers of the current guest thread, for services that capture a
+    /// thread context. `None` when the CPU backend does not expose them.
+    fn x86_registers(&self) -> Option<X86Registers> {
+        None
+    }
+
+    /// Set the general registers, stack pointer and flags of the current
+    /// guest thread. The instruction pointer and selectors are unchanged.
+    /// Returns `false` when the CPU backend cannot do this.
+    fn set_x86_registers(&mut self, _registers: &X86Registers) -> bool {
+        false
+    }
+
+    /// Stop the guest because it needs behavior this emulator does not
+    /// provide. The message names the operation for the embedding host.
+    fn stop_unsupported(&mut self, message: String);
 
     // Thread control functions.
     fn new_thread(&mut self, new_cpu: bool, stack_size: u32, start_addr: u32, args: &[u32]) -> u32;

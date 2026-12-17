@@ -181,14 +181,21 @@ pub fn UnhandledExceptionFilter(sys: &dyn System, _exceptionInfo: u32) -> u32 {
 }
 
 #[win32_derive::dllexport]
-pub fn RaiseException(
-    sys: &dyn System,
+pub async fn RaiseException(
+    sys: &mut dyn System,
     dwExceptionCode: u32,
     dwExceptionFlags: u32,
     nNumberOfArguments: u32,
     lpArguments: u32,
 ) {
-    todo!();
+    crate::exception::raise_exception(
+        sys,
+        dwExceptionCode,
+        dwExceptionFlags,
+        nNumberOfArguments,
+        lpArguments,
+    )
+    .await
 }
 
 // TODO: this has a bunch of synchronization magic that I haven't implemented,
@@ -367,15 +374,18 @@ pub fn MulDiv(sys: &dyn System, nNumber: i32, nNumerator: i32, nDenominator: i32
     result as i32
 }
 
+/// On x86 `TargetIp` is unused: the call returns to its caller with
+/// `ReturnValue` in eax after the frames above `TargetFrame` are unwound.
 #[win32_derive::dllexport]
-pub fn RtlUnwind(
-    sys: &dyn System,
+pub async fn RtlUnwind(
+    sys: &mut dyn System,
     TargetFrame: u32,
     TargetIp: u32,
     ExceptionRecord: u32,
     ReturnValue: u32,
-) {
-    todo!();
+) -> u32 {
+    let _ = TargetIp;
+    crate::exception::rtl_unwind(sys, TargetFrame, ExceptionRecord, ReturnValue).await
 }
 
 #[win32_derive::dllexport]

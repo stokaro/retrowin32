@@ -1141,6 +1141,60 @@ impl MachineX<Emulator> {
         self.emu.x86.cpu().regs.fs_addr
     }
 
+    /// Registers of the current guest thread, in `CONTEXT` terms.
+    pub fn context_registers(&self) -> Option<win32_system::X86Registers> {
+        use x86::Register::*;
+        let cpu = self.emu.x86.cpus.get(self.emu.x86.cur_cpu)?;
+        let regs = &cpu.regs;
+        Some(win32_system::X86Registers {
+            eax: regs.get32(EAX),
+            ecx: regs.get32(ECX),
+            edx: regs.get32(EDX),
+            ebx: regs.get32(EBX),
+            esp: regs.get32(ESP),
+            ebp: regs.get32(EBP),
+            esi: regs.get32(ESI),
+            edi: regs.get32(EDI),
+            eip: regs.eip,
+            eflags: cpu.flags.bits(),
+            cs: regs.get16(CS),
+            ss: regs.get16(SS),
+            ds: regs.get16(DS),
+            es: regs.get16(ES),
+            fs: regs.get16(FS),
+            gs: regs.get16(GS),
+        })
+    }
+
+    /// Set the general registers, stack pointer and flags of the current
+    /// guest thread. The instruction pointer and selectors are unchanged.
+    pub fn set_context_registers(&mut self, registers: &win32_system::X86Registers) -> bool {
+        use x86::Register::*;
+        let Some(cpu) = self.emu.x86.cpus.get_mut(self.emu.x86.cur_cpu) else {
+            return false;
+        };
+        for (register, value) in [
+            (EAX, registers.eax),
+            (ECX, registers.ecx),
+            (EDX, registers.edx),
+            (EBX, registers.ebx),
+            (ESP, registers.esp),
+            (EBP, registers.ebp),
+            (ESI, registers.esi),
+            (EDI, registers.edi),
+        ] {
+            cpu.regs.set32(register, value);
+        }
+        cpu.flags = x86::Flags::from_bits_truncate(registers.eflags);
+        true
+    }
+
+    /// Stop the guest with a stable error, as for any other unsupported
+    /// guest operation.
+    pub fn stop_with_error(&mut self, message: String) {
+        self.emu.status = Status::Error { message };
+    }
+
     pub fn new_thread_impl(
         &mut self,
         new_cpu: bool,
@@ -1219,6 +1273,7 @@ mod tests {
     use win32_winapi::HMODULE;
     use x86::Register;
 
+    mod exceptions;
     mod file_views;
     mod formatted_output;
 
