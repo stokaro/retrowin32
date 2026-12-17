@@ -34,6 +34,13 @@ using the host's OEM code page. Invalid handles, pointers, and source regions
 fail without changing the buffer. This models console state for embedders; the
 embedding host decides how to present the screen.
 
+[`IsBadCodePtr`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-isbadcodeptr)
+checks whether one byte is readable at the supplied guest address. It uses
+the image-section protections and private mappings reported by `VirtualQuery`.
+It rejects the low reservation, unmapped space, inaccessible sections and
+addresses outside the guest backing store. It cannot certify a callable
+function or track later changes to the mapping.
+
 `WriteConsoleInputA` validates the standard input handle and a bounded x86
 `INPUT_RECORD` array before passing its 20-byte records to
 `Host::write_console_input`. The host decides whether and where to queue the

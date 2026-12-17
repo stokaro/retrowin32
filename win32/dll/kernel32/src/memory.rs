@@ -466,6 +466,29 @@ mod virtual_query_tests {
         assert_eq!(private.Type, MEM_PRIVATE);
         assert!(query_region(&mappings, 0x40000, 0x40000).is_none());
     }
+
+    #[test]
+    fn code_pointer_probe_requires_readable_memory_not_executable_memory() {
+        let mappings = [
+            mapping(
+                0x10000,
+                0x1000,
+                Some("probe.exe"),
+                pe::IMAGE_SCN::MEM_EXECUTE,
+            ),
+            mapping(0x11000, 0x1000, Some("probe.exe"), pe::IMAGE_SCN::MEM_READ),
+            mapping(0x12000, 0x1000, Some("probe.exe"), pe::IMAGE_SCN::empty()),
+            mapping(0x14000, 0x1000, None, pe::IMAGE_SCN::empty()),
+        ];
+        let readable = |addr| readable_address(&mappings, 0x14800, addr);
+        assert!(!readable(0x10000));
+        assert!(readable(0x11000));
+        assert!(readable(0x11fff));
+        assert!(!readable(0x12000));
+        assert!(!readable(0x13000));
+        assert!(readable(0x147ff));
+        assert!(!readable(0x14800));
+    }
 }
 
 #[win32_derive::dllexport]
@@ -483,9 +506,30 @@ pub fn IsBadWritePtr(sys: &dyn System, lp: u32, ucb: u32) -> bool {
     false // all pointers are valid
 }
 
+// IsBadCodePtr checks read access to a single byte. It does not validate
+// instructions or require that the page have execute permission.
+fn readable_address(mappings: &[Mapping], backing_len: u32, addr: u32) -> bool {
+    if addr < win32_system::memory::LOWEST_ADDRESS || addr >= backing_len {
+        return false;
+    }
+    let Some(mapping) = mappings.iter().find(|mapping| {
+        addr.checked_sub(mapping.addr)
+            .is_some_and(|offset| offset < mapping.size)
+    }) else {
+        return false;
+    };
+    let protection = mapping_protection(mapping);
+    protection != PAGE::NOACCESS.bits() && protection != PAGE::EXECUTE.bits()
+}
+
 #[win32_derive::dllexport]
 pub fn IsBadCodePtr(sys: &dyn System, lpfn: u32) -> bool {
-    false // all pointers are valid
+    let memory = sys.memory();
+    let invalid = !readable_address(memory.mappings.vec(), memory.len(), lpfn);
+    if invalid {
+        sys.set_last_error(ERROR::INVALID_ACCESS);
+    }
+    invalid
 }
 
 bitflags! {

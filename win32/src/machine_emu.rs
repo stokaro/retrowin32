@@ -1430,6 +1430,38 @@ mod tests {
     }
 
     #[test]
+    fn is_bad_code_ptr_checks_guest_read_access() {
+        let mut machine =
+            Machine::with_limits(Box::new(NoHost::default()), MachineLimits::default()).unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        let base = machine.allocate_guest_mapping(4096).unwrap();
+        let shim = kernel32::DLL
+            .shims
+            .iter()
+            .find(|shim| shim.name == "IsBadCodePtr")
+            .unwrap();
+        machine.emu.shims.register(0x20_000, Ok(shim));
+        for (addr, bad) in [
+            (0, true),
+            (0xffff, true),
+            (base, false),
+            (base + 4095, false),
+            (base + 4096, true),
+            (machine.memory.len(), true),
+            (u32::MAX, true),
+        ] {
+            machine.memory.mem().put_pod::<u32>(0x1_0008, addr);
+            prime_syscall(&mut machine, 0x20_000);
+            assert!(machine.run());
+            assert_eq!(
+                machine.emu.x86.cpu().regs.get32(Register::EAX) != 0,
+                bad,
+                "{addr:#x}"
+            );
+        }
+    }
+
+    #[test]
     fn machine_limits_reject_unbounded_memory_shapes() {
         for memory_bytes in [
             MIN_GUEST_MEMORY_BYTES - 1,
