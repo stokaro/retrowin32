@@ -23,6 +23,8 @@ jobs:
         run: rustup toolchain install 1.96.0 --profile minimal --component rustfmt
       - name: Check formatting
         run: cargo +1.96.0 fmt --all -- --check
+      - name: Check guest memory
+        run: cargo +1.96.0 test --locked -p memory --features mem-box
       - name: Check kernel32 and its generated exports
         run: cargo +1.96.0 test --locked -p builtin-kernel32 --features memory/mem-box
       - name: Check the emulated Win32 runtime

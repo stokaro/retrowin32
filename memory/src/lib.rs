@@ -8,7 +8,7 @@ pub use pod::Pod;
 #[cfg(feature = "mem-box")]
 mod boxmem;
 #[cfg(feature = "mem-box")]
-pub use boxmem::BoxMem as MemImpl;
+pub use boxmem::{AllocError, BoxMem as MemImpl};
 
 #[cfg(feature = "mem-raw")]
 mod rawmem;
