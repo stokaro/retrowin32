@@ -217,7 +217,7 @@ impl Default for MachineLimits {
 #[derive(Debug)]
 pub enum MachineCreateError {
     MemorySize { bytes: usize, reason: &'static str },
-    Allocation(std::collections::TryReserveError),
+    Allocation(memory::AllocError),
 }
 
 impl std::fmt::Display for MachineCreateError {
@@ -233,8 +233,8 @@ impl std::fmt::Display for MachineCreateError {
 
 impl std::error::Error for MachineCreateError {}
 
-impl From<std::collections::TryReserveError> for MachineCreateError {
-    fn from(error: std::collections::TryReserveError) -> Self {
+impl From<memory::AllocError> for MachineCreateError {
+    fn from(error: memory::AllocError) -> Self {
         Self::Allocation(error)
     }
 }
