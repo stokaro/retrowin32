@@ -514,6 +514,66 @@ fn find_dll(sys: &dyn System, filename: &str) -> anyhow::Result<Vec<u8>> {
     anyhow::bail!("{filename:?} not found in {dll_paths:?}");
 }
 
+/// Windows allocation granularity. A valid image base is a multiple of it.
+const ALLOCATION_GRANULARITY: u32 = 0x1_0000;
+
+/// Where an external DLL goes, decided before anything is mapped.
+///
+/// Like the Windows loader, this maps a DLL at its preferred base
+/// (`ImageBase`) when the base is valid and the whole image fits in free guest
+/// memory there, and relocates it to the first free range otherwise. An image
+/// marked for ASLR gets its preferred base too: a fixed address keeps runs
+/// reproducible, and address randomization protects nothing inside an
+/// emulated process. An image without relocations (`RELOCS_STRIPPED`) cannot
+/// move, so its load fails when its base is not available, as on Windows.
+/// An image without a relocation directory and without that flag is moved
+/// without fixups, as Windows does.
+fn external_image_base(memory: &Memory, file: &pe::File) -> anyhow::Result<u32> {
+    let base = file.opt_header.ImageBase;
+    let Some(size) = file
+        .opt_header
+        .SizeOfImage
+        .checked_add(PAGE_SIZE - 1)
+        .map(|size| size & !(PAGE_SIZE - 1))
+    else {
+        anyhow::bail!(
+            "its image size {:#x} is too large",
+            file.opt_header.SizeOfImage
+        );
+    };
+    let fits = |addr: u32| {
+        addr.checked_add(size)
+            .is_some_and(|end| end <= memory.len())
+    };
+    if base % ALLOCATION_GRANULARITY == 0
+        && base >= win32_system::memory::LOWEST_ADDRESS
+        && fits(base)
+        && memory.mappings.is_free(base, size)
+    {
+        return Ok(base);
+    }
+    if file
+        .header
+        .Characteristics
+        .contains(pe::IMAGE_FILE::RELOCS_STRIPPED)
+    {
+        anyhow::bail!(
+            "it has no relocations, and its image base {base:#010x} is not free in guest memory"
+        );
+    }
+    let address = memory.mappings.find_space(size);
+    if !fits(address) {
+        anyhow::bail!(
+            "its image of {size:#x} bytes does not fit in free guest memory of {:#x} bytes",
+            memory.len()
+        );
+    }
+    Ok(address)
+}
+
+/// Page size of guest mappings.
+const PAGE_SIZE: u32 = 0x1000;
+
 pub async fn load_dll(sys: &mut dyn System, name: &str) -> anyhow::Result<HMODULE> {
     let res = sys.resolve_dll(name);
     let module_name = res.name();
@@ -540,7 +600,9 @@ pub async fn load_dll(sys: &mut dyn System, name: &str) -> anyhow::Result<HMODUL
             let file = pe::File::parse(&buf)?;
             pe::validate_image_for_loading(&file, &buf)
                 .map_err(|error| anyhow::anyhow!("invalid external PE image: {error}"))?;
-            load_module(sys, filename.to_owned(), &buf, &file, Some(None)).await
+            let base = external_image_base(sys.memory(), &file)
+                .map_err(|error| anyhow::anyhow!("cannot load {filename:?}: {error}"))?;
+            load_module(sys, filename.to_owned(), &buf, &file, Some(Some(base))).await
         }
     }
 }

@@ -1316,6 +1316,8 @@ mod tests {
     struct NoHost {
         module_extensions: Vec<String>,
         module_fixture: bool,
+        /// External DLLs that `open` serves by file name.
+        modules: Vec<(&'static str, Vec<u8>)>,
         console_input: Option<Rc<std::cell::RefCell<Vec<[u8; 20]>>>>,
         console_read: Option<Rc<std::cell::RefCell<std::collections::VecDeque<[u8; 20]>>>>,
         block_result: Option<bool>,
@@ -1371,6 +1373,13 @@ mod tests {
             path: &host::WindowsPath,
             _options: host::FileOptions,
         ) -> Result<Box<dyn host::File>, host::ERROR> {
+            if let Some((_, bytes)) = self
+                .modules
+                .iter()
+                .find(|(name, _)| path.file_name() == Some(name.as_bytes()))
+            {
+                return Ok(Box::new(TestFile(std::io::Cursor::new(bytes.clone()))));
+            }
             let bytes = if self.module_fixture {
                 if path.file_name() != Some(b"probe.widget") {
                     return Err(host::ERROR::FILE_NOT_FOUND);
@@ -2977,6 +2986,258 @@ mod tests {
                 .is_none()
         );
         assert!(machine.module_image_range("retrowin32_test.dll").is_none());
+    }
+
+    /// RVA of the test DLL's absolute pointer, which points 4 bytes past
+    /// itself and has a base relocation.
+    const POINTER_RVA: u32 = 0x1000;
+
+    /// A minimal PE32 DLL with no entry point and no imports. Its data section
+    /// holds one absolute pointer to `ImageBase + POINTER_RVA + 4`, covered by
+    /// a `HIGHLOW` base relocation when `relocations` is set; otherwise the
+    /// file header says the relocations were stripped.
+    fn test_dll(image_base: u32, image_size: u32, relocations: bool) -> Vec<u8> {
+        fn put(file: &mut [u8], offset: usize, bytes: &[u8]) {
+            file[offset..offset + bytes.len()].copy_from_slice(bytes);
+        }
+        let mut file = vec![0u8; 0x600];
+        put(&mut file, 0, b"MZ");
+        put(&mut file, 0x3C, &0x40u32.to_le_bytes());
+        put(&mut file, 0x40, b"PE\0\0");
+        // IMAGE_FILE_HEADER: i386, two sections, a 0xE0-byte optional header.
+        let stripped = if relocations { 0 } else { 0x0001 };
+        let characteristics: u16 = 0x0002 | 0x0100 | 0x2000 | stripped;
+        put(&mut file, 0x44, &0x014Cu16.to_le_bytes());
+        put(&mut file, 0x46, &2u16.to_le_bytes());
+        put(&mut file, 0x54, &0xE0u16.to_le_bytes());
+        put(&mut file, 0x56, &characteristics.to_le_bytes());
+        // IMAGE_OPTIONAL_HEADER32.
+        let optional = 0x58;
+        put(&mut file, optional, &0x010Bu16.to_le_bytes());
+        put(&mut file, optional + 28, &image_base.to_le_bytes());
+        put(&mut file, optional + 32, &0x1000u32.to_le_bytes()); // SectionAlignment
+        put(&mut file, optional + 36, &0x200u32.to_le_bytes()); // FileAlignment
+        put(&mut file, optional + 40, &4u16.to_le_bytes()); // OS version
+        put(&mut file, optional + 48, &4u16.to_le_bytes()); // subsystem version
+        put(&mut file, optional + 56, &image_size.to_le_bytes());
+        put(&mut file, optional + 60, &0x200u32.to_le_bytes()); // SizeOfHeaders
+        put(&mut file, optional + 68, &2u16.to_le_bytes()); // GUI subsystem
+        put(&mut file, optional + 92, &16u32.to_le_bytes()); // NumberOfRvaAndSizes
+        if relocations {
+            // Data directory 5: base relocations, one 12-byte block.
+            put(&mut file, optional + 96 + 5 * 8, &0x2000u32.to_le_bytes());
+            put(&mut file, optional + 96 + 5 * 8 + 4, &12u32.to_le_bytes());
+        }
+        let sections = optional + 0xE0;
+        for (index, (name, address, raw, flags)) in [
+            (*b".data\0\0\0", 0x1000u32, 0x200u32, 0xC000_0040u32),
+            (*b".reloc\0\0", 0x2000, 0x400, 0x4200_0040),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let header = sections + index * 40;
+            put(&mut file, header, &name);
+            put(&mut file, header + 8, &0x10u32.to_le_bytes()); // VirtualSize
+            put(&mut file, header + 12, &address.to_le_bytes());
+            put(&mut file, header + 16, &0x200u32.to_le_bytes()); // SizeOfRawData
+            put(&mut file, header + 20, &raw.to_le_bytes());
+            put(&mut file, header + 36, &flags.to_le_bytes());
+        }
+        put(
+            &mut file,
+            0x200,
+            &(image_base + POINTER_RVA + 4).to_le_bytes(),
+        );
+        if relocations {
+            put(&mut file, 0x400, &POINTER_RVA.to_le_bytes());
+            put(&mut file, 0x404, &12u32.to_le_bytes());
+            put(&mut file, 0x408, &(3u16 << 12).to_le_bytes()); // HIGHLOW at offset 0
+        }
+        file
+    }
+
+    fn machine_with_dlls(memory_bytes: usize, modules: Vec<(&'static str, Vec<u8>)>) -> Machine {
+        let host = NoHost {
+            modules,
+            ..NoHost::default()
+        };
+        let mut machine = Machine::with_limits(
+            Box::new(host),
+            MachineLimits {
+                memory_bytes,
+                instructions: Some(50_000),
+                host_calls: Some(16),
+                bulk_memory_bytes: None,
+                file_mappings: FileMappingLimits::DEFAULT,
+            },
+        )
+        .unwrap();
+        machine.prepare_process("probe.exe".into()).unwrap();
+        machine
+    }
+
+    /// Loads one DLL and returns its base, or the load error.
+    fn load(machine: &mut Machine, name: &str) -> Result<u32, String> {
+        machine.start_load_dll(name.into()).unwrap();
+        run_bounded(machine);
+        machine.take_task_result().unwrap()
+    }
+
+    /// The loaded image's pointer, which must point 4 bytes past itself at
+    /// whatever base the image got.
+    fn assert_relocated_pointer(machine: &Machine, base: u32) {
+        let pointer = machine.read_guest_bytes(base + POINTER_RVA, 4).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(pointer.try_into().unwrap()),
+            base + POINTER_RVA + 4,
+            "image at {base:#x}"
+        );
+    }
+
+    #[test]
+    fn an_external_dll_loads_at_its_free_preferred_base() {
+        let mut machine = machine_with_dlls(
+            64 << 20,
+            vec![("a.dll", test_dll(0x0100_0000, 0x3000, true))],
+        );
+        assert_eq!(load(&mut machine, "a.dll"), Ok(0x0100_0000));
+        assert_relocated_pointer(&machine, 0x0100_0000);
+        assert_eq!(
+            machine.module_image_range("a.dll"),
+            Some(0x0100_0000..0x0100_3000)
+        );
+    }
+
+    #[test]
+    fn external_dlls_at_different_bases_each_load_at_their_own() {
+        let mut machine = machine_with_dlls(
+            64 << 20,
+            vec![
+                ("a.dll", test_dll(0x0100_0000, 0x3000, true)),
+                ("b.dll", test_dll(0x0200_0000, 0x3000, true)),
+            ],
+        );
+        assert_eq!(load(&mut machine, "a.dll"), Ok(0x0100_0000));
+        assert_eq!(load(&mut machine, "b.dll"), Ok(0x0200_0000));
+        assert_relocated_pointer(&machine, 0x0100_0000);
+        assert_relocated_pointer(&machine, 0x0200_0000);
+    }
+
+    /// The second DLL with the same base, and a DLL whose image overlaps a
+    /// loaded one, move to free memory and get their pointers fixed up.
+    #[test]
+    fn an_external_dll_whose_base_is_taken_is_relocated() {
+        let mut machine = machine_with_dlls(
+            64 << 20,
+            vec![
+                ("a.dll", test_dll(0x0100_0000, 0x3000, true)),
+                ("b.dll", test_dll(0x0100_0000, 0x3000, true)),
+                ("c.dll", test_dll(0x00FF_0000, 0x0001_3000, true)),
+            ],
+        );
+        assert_eq!(load(&mut machine, "a.dll"), Ok(0x0100_0000));
+        let b = load(&mut machine, "b.dll").unwrap();
+        let c = load(&mut machine, "c.dll").unwrap();
+        for (base, size) in [(b, 0x3000), (c, 0x0001_3000)] {
+            assert!(
+                base + size <= 0x0100_0000 || base >= 0x0100_3000,
+                "{base:#x} overlaps a.dll"
+            );
+        }
+        assert!(b + 0x3000 <= c || c + 0x0001_3000 <= b, "{b:#x} and {c:#x}");
+        for base in [0x0100_0000, b, c] {
+            assert_relocated_pointer(&machine, base);
+        }
+    }
+
+    /// A base past the end of guest memory, an image that would run past
+    /// it, an unaligned base and a base below the lowest usable address are
+    /// not used; an image that ends exactly at the end of guest memory is.
+    #[test]
+    fn an_external_dll_gets_its_base_only_inside_guest_memory() {
+        let memory_bytes = 64 << 20;
+        let mut machine = machine_with_dlls(
+            memory_bytes,
+            vec![
+                ("end.dll", test_dll(0x03FF_0000, 0x0001_0000, true)),
+                ("past.dll", test_dll(0x2600_0000, 0x3000, true)),
+                ("over.dll", test_dll(0x03FF_0000, 0x0002_0000, true)),
+                ("odd.dll", test_dll(0x0100_1000, 0x3000, true)),
+                ("low.dll", test_dll(0, 0x3000, true)),
+            ],
+        );
+        assert_eq!(load(&mut machine, "end.dll"), Ok(0x03FF_0000));
+        assert_relocated_pointer(&machine, 0x03FF_0000);
+        for (name, base) in [
+            ("past.dll", 0x2600_0000),
+            ("over.dll", 0x03FF_0000),
+            ("odd.dll", 0x0100_1000),
+            ("low.dll", 0),
+        ] {
+            let loaded = load(&mut machine, name).unwrap();
+            assert_ne!(loaded, base, "{name}");
+            assert!(loaded < memory_bytes as u32, "{name} at {loaded:#x}");
+            assert_relocated_pointer(&machine, loaded);
+        }
+    }
+
+    /// An image without relocations loads only at its base: a second one
+    /// with the same base fails before it maps anything.
+    #[test]
+    fn an_external_dll_without_relocations_cannot_move() {
+        let mut machine = machine_with_dlls(
+            64 << 20,
+            vec![
+                ("fixed.dll", test_dll(0x0100_0000, 0x3000, false)),
+                ("same.dll", test_dll(0x0100_0000, 0x3000, false)),
+                ("far.dll", test_dll(0x2600_0000, 0x3000, false)),
+            ],
+        );
+        assert_eq!(load(&mut machine, "fixed.dll"), Ok(0x0100_0000));
+        assert_relocated_pointer(&machine, 0x0100_0000);
+        for (name, base) in [("same.dll", "0x01000000"), ("far.dll", "0x26000000")] {
+            assert_eq!(
+                load(&mut machine, name),
+                Err(format!(
+                    "cannot load \"{name}\": it has no relocations, and its image base {base} \
+                     is not free in guest memory"
+                ))
+            );
+            assert_nothing_mapped_for(&machine, name);
+        }
+    }
+
+    /// An image that needs relocation but is larger than the free guest
+    /// memory fails with an error instead of a panic.
+    #[test]
+    fn an_external_dll_larger_than_free_guest_memory_fails() {
+        let memory_bytes = 8 << 20;
+        let mut machine = machine_with_dlls(
+            memory_bytes,
+            vec![("big.dll", test_dll(0x0100_0000, 0x0100_0000, true))],
+        );
+        assert_eq!(
+            load(&mut machine, "big.dll"),
+            Err(format!(
+                "cannot load \"big.dll\": its image of 0x1000000 bytes does not fit in free \
+                 guest memory of {memory_bytes:#x} bytes"
+            ))
+        );
+        assert_nothing_mapped_for(&machine, "big.dll");
+    }
+
+    fn assert_nothing_mapped_for(machine: &Machine, name: &str) {
+        assert!(machine.module_image_range(name).is_none(), "{name}");
+        assert!(
+            machine
+                .memory
+                .mappings
+                .vec()
+                .iter()
+                .all(|mapping| mapping.module.as_deref() != Some(name)),
+            "{name}"
+        );
     }
 
     #[test]
