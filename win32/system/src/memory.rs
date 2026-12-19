@@ -106,6 +106,33 @@ impl Mappings {
         &self.0[pos]
     }
 
+    /// Add a mapping with no module and no section flags, as the guest's own
+    /// allocations have. The caller checks that the range is free.
+    pub fn add_plain(&mut self, addr: u32, size: u32, desc: String) -> &Mapping {
+        self.add(Mapping {
+            addr,
+            size,
+            module: None,
+            desc,
+            flags: pe::IMAGE_SCN::empty(),
+        })
+    }
+
+    /// Whether `size` bytes at `addr`, rounded up to whole pages, overlap no
+    /// existing mapping. A range that passes the end of the 32-bit address
+    /// space is not free.
+    pub fn is_free(&self, addr: u32, size: u32) -> bool {
+        let Some(end) = size
+            .checked_add(0x1000 - 1)
+            .and_then(|size| addr.checked_add(size & !(0x1000 - 1)))
+        else {
+            return false;
+        };
+        self.0
+            .iter()
+            .all(|mapping| mapping.addr.saturating_add(mapping.size) <= addr || mapping.addr >= end)
+    }
+
     /// Find an address where we can create a new mapping of given size.
     pub fn find_space(&self, size: u32) -> u32 {
         let size = round_up_to_page_granularity(size);
