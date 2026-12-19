@@ -123,6 +123,12 @@ pub enum GuestMemoryError {
         length: u32,
         memory_length: u32,
     },
+    /// A range to reserve is not page aligned, starts below the lowest
+    /// usable address, or overlaps an existing mapping.
+    RangeUnavailable {
+        address: u32,
+        length: u32,
+    },
 }
 
 impl std::fmt::Display for GuestMemoryError {
@@ -139,6 +145,10 @@ impl std::fmt::Display for GuestMemoryError {
             } => write!(
                 formatter,
                 "guest range {address:#x}+{length:#x} exceeds memory size {memory_length:#x}"
+            ),
+            Self::RangeUnavailable { address, length } => write!(
+                formatter,
+                "guest range {address:#x}+{length:#x} cannot be reserved"
             ),
         }
     }
@@ -740,6 +750,45 @@ impl MachineX<Emulator> {
                 .copy_from_slice(bytes);
         }
         Ok(address)
+    }
+
+    /// Keep the guest's allocators out of `length` bytes at `address`.
+    ///
+    /// The range becomes a mapping that no guest service allocates from or
+    /// frees, so heaps, stacks, file views and relocated DLLs go elsewhere. A
+    /// DLL whose preferred base lies outside every reservation can still load
+    /// there, which lets a host keep a small allocation budget at the bottom
+    /// of a larger address space. A reservation does not stop guest code from
+    /// reading or writing the range, since guest memory is one flat buffer,
+    /// and guest queries report it like any other allocation.
+    pub fn reserve_guest_range(
+        &mut self,
+        address: u32,
+        length: u32,
+    ) -> Result<(), GuestMemoryError> {
+        let page = PAGE_SIZE as u32;
+        let end = address
+            .checked_add(length)
+            .ok_or(GuestMemoryError::AddressOverflow)?;
+        if end > self.memory.len() {
+            return Err(GuestMemoryError::OutOfBounds {
+                address,
+                length,
+                memory_length: self.memory.len(),
+            });
+        }
+        if length == 0
+            || address % page != 0
+            || length % page != 0
+            || address < win32_system::memory::LOWEST_ADDRESS
+            || !self.memory.mappings.is_free(address, length)
+        {
+            return Err(GuestMemoryError::RangeUnavailable { address, length });
+        }
+        self.memory
+            .mappings
+            .add_plain(address, length, "reserved by the host".into());
+        Ok(())
     }
 
     /// Reserve zeroed guest memory outside the process heap for a large host
@@ -3238,6 +3287,71 @@ mod tests {
                 .all(|mapping| mapping.module.as_deref() != Some(name)),
             "{name}"
         );
+    }
+
+    /// A host can keep the top of guest memory for DLL images: allocations
+    /// and relocated DLLs stay below the reservations, and a DLL whose base is
+    /// in a gap between two reservations still loads there.
+    #[test]
+    fn reserved_guest_ranges_keep_allocations_and_relocated_dlls_out() {
+        let budget = 16 << 20;
+        let mut machine = machine_with_dlls(
+            64 << 20,
+            vec![
+                ("hole.dll", test_dll(0x0200_0000, 0x3000, true)),
+                ("inside.dll", test_dll(0x0300_0000, 0x3000, true)),
+            ],
+        );
+        let hole = 0x0200_0000..0x0200_3000;
+        machine
+            .reserve_guest_range(budget, hole.start - budget)
+            .unwrap();
+        machine
+            .reserve_guest_range(hole.end, (64 << 20) - hole.end)
+            .unwrap();
+        let buffer = machine.allocate_guest_mapping(1 << 20).unwrap();
+        assert!(buffer + (1 << 20) <= budget, "{buffer:#x}");
+        assert_eq!(load(&mut machine, "hole.dll"), Ok(hole.start));
+        assert_relocated_pointer(&machine, hole.start);
+        let inside = load(&mut machine, "inside.dll").unwrap();
+        assert!(inside + 0x3000 <= budget, "{inside:#x}");
+        assert_relocated_pointer(&machine, inside);
+    }
+
+    #[test]
+    fn a_guest_range_is_reserved_only_when_free_aligned_and_inside_memory() {
+        let mut machine = machine_with_dlls(64 << 20, Vec::new());
+        let memory = 64u32 << 20;
+        machine.reserve_guest_range(0x0200_0000, 0x1_0000).unwrap();
+        for (address, length) in [
+            (0x0200_0000, 0x1000), // overlaps the reservation
+            (0x01FF_F000, 0x2000), // overlaps its start
+            (0x0300_0800, 0x1000), // unaligned address
+            (0x0300_0000, 0x0800), // unaligned length
+            (0x0300_0000, 0),      // empty
+            (0, 0x1000),           // below the lowest usable address
+        ] {
+            assert_eq!(
+                machine.reserve_guest_range(address, length),
+                Err(GuestMemoryError::RangeUnavailable { address, length }),
+                "{address:#x}+{length:#x}"
+            );
+        }
+        assert_eq!(
+            machine.reserve_guest_range(memory - 0x1000, 0x2000),
+            Err(GuestMemoryError::OutOfBounds {
+                address: memory - 0x1000,
+                length: 0x2000,
+                memory_length: memory,
+            })
+        );
+        assert_eq!(
+            machine.reserve_guest_range(u32::MAX - 0xFFF, 0x2000),
+            Err(GuestMemoryError::AddressOverflow)
+        );
+        machine
+            .reserve_guest_range(memory - 0x1000, 0x1000)
+            .unwrap();
     }
 
     #[test]
